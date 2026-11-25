@@ -30,6 +30,8 @@ from pathlib import Path
 from preflight_upgrade import build_spec, spec_hash, REPO_ROOT, BASELINE_PATH
 
 
+import utils.transport
+import utils.session
 def _entries_mean_storage_family(entries):
     """Extract the storage-key family names from a data_type's entries.
 
