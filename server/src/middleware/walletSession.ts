@@ -67,7 +67,7 @@ export async function createWalletSession(
     const payload = verifyChallengeToken(secret, token, walletAddress, SESSION_SUBJECT, Date.now(), {
       action: CHALLENGE_ACTION,
     });
-    if (!verifyChallengeSignature(walletAddress, buildChallengeMessage(payload), signedMessage)) {
+    if (!(await verifyChallengeSignature(walletAddress, buildChallengeMessage(payload), signedMessage))) {
       logger.warn("wallet_session.signature_rejected", {
         walletAddress,
         action: CHALLENGE_ACTION,

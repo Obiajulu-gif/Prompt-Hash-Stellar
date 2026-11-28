@@ -1,4 +1,3 @@
-import { rpc as StellarRpc, scValToNative } from "@stellar/stellar-sdk";
 import connectDb from "../db/connectDb";
 import Prompt from "../models/Prompt";
 import User from "../models/User";
@@ -28,6 +27,8 @@ import { logger } from "./structuredLogger";
 import { applyDisputeTransition } from "./purchaseDisputes";
 import { trackBlockchainIndexing } from "../middleware/provenanceMiddleware";
 import { journalIndexedEvent } from "./eventJournal";
+import type { rpc as StellarRpc } from "@stellar/stellar-sdk" with { "resolution-mode": "import" };
+import { loadStellarSdk } from "../lib/stellar/sdk.js";
 
 const POLL_INTERVAL_MS = 5_000;
 const LEASE_TTL_MS = 30_000; // lease expires after 30 s of inactivity
@@ -107,8 +108,17 @@ async function notify(
 }
 
 
-const CONTRACT_ID = process.env.PUBLIC_PROMPT_HASH_CONTRACT_ID;
-const server = new StellarRpc.Server(process.env.PUBLIC_STELLAR_RPC_URL!);
+const CONTRACT_ID = process.env.PUBLIC_PROMPT_HASH_CONTRACT_ID ?? "";
+
+let rpcServer: StellarRpc.Server | undefined;
+
+async function getRpcServer(): Promise<StellarRpc.Server> {
+  if (!rpcServer) {
+    const { rpc } = await loadStellarSdk();
+    rpcServer = new rpc.Server(process.env.PUBLIC_STELLAR_RPC_URL ?? "");
+  }
+  return rpcServer;
+}
 
 /**
  * Main entry point to start the background indexing process.
@@ -119,6 +129,13 @@ const server = new StellarRpc.Server(process.env.PUBLIC_STELLAR_RPC_URL!);
  * contract configuration is missing, so it is safe to call unconditionally.
  */
 export async function startIndexer() {
+  if (!process.env.PUBLIC_STELLAR_RPC_URL || !CONTRACT_ID) {
+    logger.warn("Soroban event indexer disabled: RPC URL or contract ID is not configured", {
+      action: "startIndexer",
+    });
+    return;
+  }
+
   await connectDb();
 
   const state = await IndexerState.findOneAndUpdate(
@@ -143,13 +160,14 @@ export async function startIndexer() {
 
     tickInFlight = true;
     try {
-      const latestLedger = await server.getLatestLedger();
+      const rpc = await getRpcServer();
+      const latestLedger = await rpc.getLatestLedger();
       const startLedger = (state.lastIndexedLedger || 0) + 1;
 
       // Only fetch if there are new ledgers to process.
       if (startLedger > latestLedger.sequence) return;
 
-      const response = await server.getEvents({
+      const response = await rpc.getEvents({
         startLedger,
         filters: [{ type: "contract", contractIds: [CONTRACT_ID] }],
       });
@@ -256,6 +274,8 @@ export async function quarantineEvent(
 export async function processEvent(event: StellarRpc.Api.EventResponse): Promise<void> {
   let rawTopic: unknown;
   let rawData: unknown;
+
+  const { scValToNative } = await loadStellarSdk();
 
   // 1. Defensively decode XDR to native types. If malformed, quarantine immediately.
   if (

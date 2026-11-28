@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "crypto";
 import { Buffer } from "buffer";
-import { Keypair } from "@stellar/stellar-sdk";
 import { hashKey, nonceStore } from "../observability/sharedStore.js";
+import { loadStellarSdk } from "../stellar/sdk.js";
 
 const DEFAULT_TTL_MS = 5 * 60 * 1000;
 
@@ -232,12 +232,13 @@ export function verifyChallengeToken(
   return payload;
 }
 
-export function verifyChallengeSignature(
+export async function verifyChallengeSignature(
   address: string,
   message: string,
   signatureBase64: string,
-): boolean {
+): Promise<boolean> {
   try {
+    const { Keypair } = await loadStellarSdk();
     const keypair = Keypair.fromPublicKey(address);
     return keypair.verify(Buffer.from(message, "utf8"), Buffer.from(signatureBase64, "base64"));
   } catch {

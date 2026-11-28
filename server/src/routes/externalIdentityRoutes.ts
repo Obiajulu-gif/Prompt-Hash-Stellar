@@ -97,7 +97,7 @@ externalIdentityRouter.post(
         Date.now(),
         { action: CHALLENGE_ACTION },
       );
-      if (!verifyChallengeSignature(req.sessionWallet!, buildChallengeMessage(payload), signedMessage)) {
+      if (!(await verifyChallengeSignature(req.sessionWallet!, buildChallengeMessage(payload), signedMessage))) {
         await recordAuditEvent({
           action: "identity_link",
           result: "failure",

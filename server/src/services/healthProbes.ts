@@ -6,10 +6,8 @@
  * preflight, and purchase preflight workflows.
  */
 
-import { Keypair, Horizon } from "@stellar/stellar-sdk";
-import { Server as RpcServer } from "@stellar/stellar-sdk/rpc";
-const StellarServer = Horizon.Server;
 import { logger } from "./structuredLogger.js";
+import { loadStellarRpcSdk, loadStellarSdk } from "../lib/stellar/sdk.js";
 
 export interface PromptHashConfig {
   rpcUrl: string;
@@ -55,6 +53,7 @@ export async function probeChallenge(config: HealthProbeConfig): Promise<ProbeRe
 
   try {
     // Generate synthetic test keypair (ephemeral, not stored)
+    const { Keypair } = await loadStellarSdk();
     const testKeypair = Keypair.random();
     const testAddress = testKeypair.publicKey();
     const testPromptId = "999999"; // Non-existent ID for testing
@@ -109,7 +108,7 @@ export async function probeChallenge(config: HealthProbeConfig): Promise<ProbeRe
     ).toString("base64");
 
     // Verify signature
-    const validSignature = verifyChallengeSignature(
+    const validSignature = await verifyChallengeSignature(
       testAddress,
       challengeMessage,
       signedMessage
@@ -264,6 +263,7 @@ export async function probeUnlockPreflight(config: HealthProbeConfig): Promise<P
     };
 
     // Use a synthetic address that likely doesn't own any prompts
+    const { Keypair } = await loadStellarSdk();
     const syntheticAddress = Keypair.random().publicKey();
 
     const timeoutPromise = new Promise<never>((_, reject) =>
@@ -330,6 +330,7 @@ export async function probePurchasePreflight(config: HealthProbeConfig): Promise
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   try {
+    const { Server: RpcServer } = await loadStellarRpcSdk();
     const rpcServer = new RpcServer(config.rpcUrl, {
       allowHttp: config.rpcUrl.startsWith("http://"),
     });
@@ -401,6 +402,7 @@ export async function probeIndexerFreshness(
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   try {
+    const { Server: RpcServer } = await loadStellarRpcSdk();
     const rpcServer = new RpcServer(config.rpcUrl, {
       allowHttp: config.rpcUrl.startsWith("http://"),
     });
