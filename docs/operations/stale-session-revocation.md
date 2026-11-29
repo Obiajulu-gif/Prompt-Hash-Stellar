@@ -144,16 +144,16 @@ session does not either.
 
 ---
 
-## 8. Admin HTTP Endpoints & Retry / Rollback Semantics
+## 8. Admin Security-Event Handlers & Retry / Rollback Semantics
 
-Mounted under `/api/admin/security-events` (`server/src/routes/securityEventRoutes.ts`), protected by rate limiting and admin scope verification:
+Exposed via `server/src/controllers/securityEventControllers.ts` and `server/src/services/sessionRevocationService.ts`:
 
-| Method | Path | Required Scope | Description |
-| --- | --- | --- | --- |
-| `POST` | `/api/admin/security-events/invalidate` | `security:revoke` | Record a security event (`{ type, subject, reason, metadata? }`) and invalidate matching sessions. |
-| `POST` | `/api/admin/security-events/reinstate` | `security:revoke` | Roll back a subject or global (`*`) revocation after a verified false alarm (`{ subject, reason }`). |
-| `GET` | `/api/admin/security-events/status/:subject` | `security:read` | Inspect current revocation status for a Stellar address, operator ID, or `*`. |
-| `GET` | `/api/admin/security-events/audit` | `security:read` | Retrieve the immutable in-memory security event audit trail (filterable by `type`, `subject`, `limit`). |
+| Handler | Required Scope | Description |
+| --- | --- | --- |
+| `InvalidateSessions` | `security:revoke` | Record a security event (`{ type, subject, reason, metadata? }`) and invalidate matching sessions. |
+| `ReinstateSubject` | `security:revoke` | Roll back a subject or global (`*`) revocation after a verified false alarm (`{ subject, reason }`). |
+| `GetRevocationStatus` | `security:read` | Inspect current revocation status for a Stellar address, operator ID, or `*`. |
+| `GetSecurityAuditTrail` | `security:read` | Retrieve the immutable in-memory security event audit trail (filterable by `type`, `subject`, `limit`). |
 
 - **Monotonic Idempotent Retries**: Duplicate or retried revocation calls for the same subject or global cutoff compute `Math.max(existingCutoff, newCutoff)`, ensuring an out-of-order retry with an older timestamp never weakens an active security cutoff while preserving every attempt in the audit trail.
 - **Precedence Order**: Global emergency cutoffs (`global_security_event`) are evaluated before subject cutoffs (`subject_revoked_by_security_event`), which are evaluated before individual token nonces (`token_nonce_revoked`).
