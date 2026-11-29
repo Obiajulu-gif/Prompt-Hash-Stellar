@@ -21,7 +21,19 @@ import {
   SECURITY_EVENT_POLICY,
   type SecurityEventType,
   type RevocationActor,
+  type RevocationErrorCode,
 } from "../services/sessionRevocationService";
+
+const REVOCATION_ERROR_MESSAGES: Record<RevocationErrorCode, string> = {
+  unauthorized: "Actor lacks authorization to perform security revocations.",
+  invalid_subject: "Target subject does not match the required scope for this security event.",
+  invalid_timestamp: "revokedBefore cannot be substantially in the future.",
+  not_found: "No active revocation found for this subject.",
+};
+
+function isValidSecurityEventType(value: string): value is SecurityEventType {
+  return Object.prototype.hasOwnProperty.call(SECURITY_EVENT_POLICY, value);
+}
 
 /** Build a RevocationActor from the authenticated admin request. */
 function actorFromAdmin(req: AdminRequest): RevocationActor | null {
@@ -55,11 +67,11 @@ export const InvalidateSessions = async (
   }
 
   const body = (req.body ?? {}) as Record<string, unknown>;
-  const type = String(body.type ?? "").trim();
-  const subject = String(body.subject ?? "").trim();
-  const reason = String(body.reason ?? "").trim();
+  const type = typeof body.type === "string" ? body.type.trim() : "";
+  const subject = typeof body.subject === "string" ? body.subject.trim() : "";
+  const reason = typeof body.reason === "string" ? body.reason.trim() : "";
 
-  if (!type || !(type in SECURITY_EVENT_POLICY)) {
+  if (!type || !isValidSecurityEventType(type)) {
     return res.status(400).json({
       error: `Invalid event type. Valid types: ${Object.keys(SECURITY_EVENT_POLICY).join(", ")}`,
       code: "INVALID_EVENT_TYPE",
@@ -78,15 +90,20 @@ export const InvalidateSessions = async (
     });
   }
 
+  const metadata =
+    typeof body.metadata === "object" && body.metadata !== null && !Array.isArray(body.metadata)
+      ? (body.metadata as Record<string, unknown>)
+      : undefined;
+
   try {
     const event = invalidateSessionsForSecurityEvent(
       globalSessionRevocationRegistry,
       {
-        type: type as SecurityEventType,
+        type,
         subject,
         reason,
         actor,
-        metadata: body.metadata as Record<string, unknown> | undefined,
+        metadata,
       },
     );
 
@@ -103,13 +120,14 @@ export const InvalidateSessions = async (
     });
   } catch (err) {
     if (err instanceof SessionRevocationError) {
-      const statusMap: Record<string, number> = {
+      const statusMap: Record<RevocationErrorCode, number> = {
         unauthorized: 403,
         invalid_subject: 400,
         invalid_timestamp: 400,
+        not_found: 404,
       };
       return res.status(statusMap[err.code] ?? 400).json({
-        error: err.message,
+        error: REVOCATION_ERROR_MESSAGES[err.code] ?? "Invalid security revocation request.",
         code: err.code,
       });
     }
@@ -140,8 +158,8 @@ export const ReinstateSubject = async (
   }
 
   const body = (req.body ?? {}) as Record<string, unknown>;
-  const subject = String(body.subject ?? "").trim();
-  const reason = String(body.reason ?? "").trim();
+  const subject = typeof body.subject === "string" ? body.subject.trim() : "";
+  const reason = typeof body.reason === "string" ? body.reason.trim() : "";
 
   if (!subject) {
     return res.status(400).json({
@@ -178,7 +196,7 @@ export const ReinstateSubject = async (
   } catch (err) {
     if (err instanceof SessionRevocationError) {
       return res.status(err.code === "unauthorized" ? 403 : 400).json({
-        error: err.message,
+        error: REVOCATION_ERROR_MESSAGES[err.code] ?? "Invalid reinstatement request.",
         code: err.code,
       });
     }
@@ -198,7 +216,7 @@ export const GetRevocationStatus = async (
   req: AdminRequest,
   res: Response,
 ): Promise<Response> => {
-  const rawSubject = req.params.subject?.trim();
+  const rawSubject = typeof req.params.subject === "string" ? req.params.subject.trim() : "";
   if (!rawSubject) {
     return res.status(400).json({
       error: "subject parameter is required.",
@@ -210,7 +228,7 @@ export const GetRevocationStatus = async (
   // to see if there's any active cutoff for this subject.
   const status = globalSessionRevocationRegistry.isRevoked(
     rawSubject,
-    0, // check if any cutoff exists
+    0,
   );
 
   return res.json({
@@ -233,10 +251,11 @@ export const GetSecurityAuditTrail = async (
 ): Promise<Response> => {
   const trail = globalSessionRevocationRegistry.getAuditTrail();
 
-  const typeFilter = req.query.type as string | undefined;
-  const subjectFilter = req.query.subject as string | undefined;
+  const typeFilter = typeof req.query.type === "string" ? req.query.type.trim() : undefined;
+  const subjectFilter = typeof req.query.subject === "string" ? req.query.subject.trim() : undefined;
+  const rawLimit = typeof req.query.limit === "string" ? Number(req.query.limit) : 100;
   const limit = Math.min(
-    Math.max(1, Number(req.query.limit) || 100),
+    Math.max(1, Number.isFinite(rawLimit) ? rawLimit : 100),
     1000,
   );
 
