@@ -171,10 +171,18 @@ export class SchemaMigrationMatrixError extends Error {
 
 const FIXTURES_DIR = path.resolve(__dirname, "../../fixtures/migrations");
 
+const FIXTURE_FILE_MAP: Readonly<Record<MigrationFixtureName, string>> = {
+  v0_legacy: path.join(FIXTURES_DIR, "v0_legacy.json"),
+  v1_legacy: path.join(FIXTURES_DIR, "v1_legacy.json"),
+  v2_production: path.join(FIXTURES_DIR, "v2_production.json"),
+  v3_target: path.join(FIXTURES_DIR, "v3_target.json"),
+  incompatible_cases: path.join(FIXTURES_DIR, "incompatible_cases.json"),
+};
+
 export function isMigrationFixtureName(value: unknown): value is MigrationFixtureName {
   return (
     typeof value === "string" &&
-    (MIGRATION_FIXTURE_NAMES as readonly string[]).includes(value)
+    Object.prototype.hasOwnProperty.call(FIXTURE_FILE_MAP, value)
   );
 }
 
@@ -196,13 +204,14 @@ export function classifyCompatibilityReportStatus(
 export async function loadMigrationFixture(
   name: MigrationFixtureName,
 ): Promise<Record<string, unknown>[]> {
-  if (!isMigrationFixtureName(name)) {
+  const matchedKey = MIGRATION_FIXTURE_NAMES.find((item) => item === name);
+  if (!matchedKey) {
     throw new SchemaMigrationMatrixError(
       "invalid_fixture_name",
       `Unknown migration fixture "${String(name)}". Supported fixtures: ${MIGRATION_FIXTURE_NAMES.join(", ")}.`,
     );
   }
-  const filePath = path.join(FIXTURES_DIR, `${name}.json`);
+  const filePath = FIXTURE_FILE_MAP[matchedKey];
   const content = await fs.readFile(filePath, "utf-8");
   return JSON.parse(content);
 }

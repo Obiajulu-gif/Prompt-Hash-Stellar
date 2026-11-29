@@ -15,29 +15,50 @@ import {
   VerifySchemaMigrationRollback,
 } from "../controllers/schemaMigrationControllers";
 import { requireAdminScope } from "../middleware/adminAuth";
+import { rateLimit } from "../middleware/rateLimiter";
 
 export const schemaMigrationRouter = express.Router();
 
+const schemaMigrationReadLimiter = rateLimit({
+  actionName: "schema-migration-read",
+  windowMs: 60 * 1000,
+  maxRequests: 60,
+  message: "Too many schema migration read requests.",
+});
+
+const schemaMigrationWriteLimiter = rateLimit({
+  actionName: "schema-migration-write",
+  windowMs: 60 * 1000,
+  maxRequests: 30,
+  message: "Too many schema migration evaluation requests.",
+});
+
+schemaMigrationRouter.use(schemaMigrationReadLimiter);
+
 schemaMigrationRouter.get(
   "/matrix",
+  schemaMigrationReadLimiter,
   requireAdminScope("schema:read"),
   GetSchemaMigrationMatrix,
 );
 
 schemaMigrationRouter.get(
   "/fixtures",
+  schemaMigrationReadLimiter,
   requireAdminScope("schema:read"),
   GetSchemaMigrationFixtures,
 );
 
 schemaMigrationRouter.post(
   "/evaluate",
+  schemaMigrationWriteLimiter,
   requireAdminScope("schema:write"),
   EvaluateSchemaMigrationCompatibility,
 );
 
 schemaMigrationRouter.post(
   "/verify-rollback",
+  schemaMigrationWriteLimiter,
   requireAdminScope("schema:write"),
   VerifySchemaMigrationRollback,
 );
