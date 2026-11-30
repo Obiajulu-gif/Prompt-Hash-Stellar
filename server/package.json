@@ -9,7 +9,7 @@
   "scripts": {
     "test": "vitest run",
     "test:api": "vitest run",
-    "lint": "tsc --noEmit",
+    "lint": "tsc --noEmit --pretty false",
     "format": "prettier --write .",
     "build": "tsc",
     "dev": "nodemon --watch src --exec ts-node src/server.ts",
