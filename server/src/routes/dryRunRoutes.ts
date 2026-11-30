@@ -148,9 +148,7 @@ dryRunRouter.post(
 
       if (
         typeof confirmationToken !== "string" ||
-        !confirmationToken.trim() ||
         typeof policyId !== "string" ||
-        !policyId.trim() ||
         typeof targetResource !== "string" ||
         !ALLOWED_TARGET_RESOURCES.includes(targetResource as PolicyTargetResource) ||
         !Array.isArray(affectedRecordSummaries)
