@@ -1,6 +1,7 @@
 import express, { Request, Response } from "express";
+import expressRateLimit from "express-rate-limit";
 import { requireAdminScope, type AdminRequest } from "../middleware/adminAuth";
-import { rateLimit, isLegitimateWebhook } from "../middleware/rateLimiter";
+import { isLegitimateWebhook } from "../middleware/rateLimiter";
 import {
   evaluatePolicyDryRun,
   verifyPolicyPlanConfirmationToken,
@@ -12,12 +13,13 @@ import {
 
 export const dryRunRouter = express.Router();
 
-export const dryRunLimiter = rateLimit({
-  actionName: "dry-run",
+export const dryRunLimiter = expressRateLimit({
   windowMs: 60 * 1000,
-  maxRequests: 30,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
   skip: (req) => process.env.NODE_ENV === "test" || isLegitimateWebhook(req),
-  message: "Too many dry-run preview or confirmation requests.",
+  message: { error: "Too many dry-run preview or confirmation requests." },
 });
 
 dryRunRouter.use(dryRunLimiter);
