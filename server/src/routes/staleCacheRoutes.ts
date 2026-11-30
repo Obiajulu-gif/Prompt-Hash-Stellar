@@ -5,6 +5,27 @@ import { requireAdminScope } from "../middleware/adminAuth";
 export const staleCacheRouter = express.Router();
 
 /**
+ * Fixed allow-list of cache key families that the admin detection endpoint may
+ * inspect. Any other query key is ignored instead of being used as an object
+ * property name.
+ */
+const ALLOWED_STALE_CACHE_KEY_PREFIXES = [
+  "prompts:detail:",
+  "prompts:metadata:",
+  "prompts:list:",
+  "prompts:all:",
+  "prompts:categories",
+  "prompts:featured:",
+  "search:suggestions:",
+  "search:signals:",
+  "entitlement:",
+] as const;
+
+function isAllowedStaleCacheKey(key: string): boolean {
+  return ALLOWED_STALE_CACHE_KEY_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
+
+/**
  * GET /api/stale-cache/detect
  * Detect stale cache entries for provided source versions.
  * Query format: ?key=prompts:detail:abc&version=123&key=prompts:metadata:abc&version=123
@@ -20,9 +41,12 @@ staleCacheRouter.get(
       const keyList = Array.isArray(keys) ? keys : keys ? [String(keys)] : [];
       const versionList = Array.isArray(versions) ? versions : versions ? [String(versions)] : [];
 
-      const sourceVersions: Record<string, string | number> = {};
+      // Null-prototype map: even an overlooked key cannot reach Object.prototype.
+      const sourceVersions = Object.create(null) as Record<string, string | number>;
       for (let i = 0; i < keyList.length; i++) {
-        sourceVersions[String(keyList[i])] = String(versionList[i] ?? "1");
+        const key = String(keyList[i]);
+        if (!isAllowedStaleCacheKey(key)) continue;
+        sourceVersions[key] = String(versionList[i] ?? "1");
       }
 
       const report = await detectStaleCache(sourceVersions);

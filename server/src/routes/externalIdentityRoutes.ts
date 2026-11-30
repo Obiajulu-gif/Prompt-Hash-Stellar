@@ -8,6 +8,7 @@ import {
   verifyChallengeToken,
 } from "../lib/auth/challenge.js";
 import { requireIdempotency } from "../middleware/idempotency";
+import { rateLimit } from "../middleware/rateLimiter";
 import { requireWalletSession, type WalletSessionRequest, normalizeWallet, walletSessionSecret } from "../middleware/walletSession";
 import {
   ExternalIdentityError,
@@ -23,6 +24,19 @@ import { recordAuditEvent } from "../services/auditTrail";
 export const externalIdentityRouter = Router();
 const CHALLENGE_ACTION = "external_identity_link";
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+
+const externalIdentityLimiter = rateLimit({
+  actionName: "external-identity",
+  windowMs: 60 * 1000,
+  maxRequests: 30,
+  keyGenerator: (req) =>
+    (req.headers["x-wallet-address"] as string) ||
+    (req.body?.walletAddress as string) ||
+    req.ip ||
+    req.socket.remoteAddress ||
+    "unknown",
+  message: "Too many external identity requests.",
+});
 
 function identityInput(body: unknown): { provider: string; subject: string } | null {
   const input = body as { provider?: unknown; subject?: unknown } | null;
@@ -41,6 +55,7 @@ function identityError(res: Response, error: unknown): void {
 
 externalIdentityRouter.post(
   "/challenge",
+  externalIdentityLimiter,
   requireWalletSession((req: Request) => req.body?.walletAddress),
   (req: WalletSessionRequest, res: Response) => {
     const input = identityInput(req.body);
@@ -67,6 +82,7 @@ externalIdentityRouter.post(
 
 externalIdentityRouter.get(
   "/",
+  externalIdentityLimiter,
   requireWalletSession((req: Request) => req.headers["x-wallet-address"]),
   async (req: WalletSessionRequest, res: Response) => {
     await connectDb();
@@ -77,6 +93,7 @@ externalIdentityRouter.get(
 externalIdentityRouter.post(
   "/",
   requireIdempotency,
+  externalIdentityLimiter,
   requireWalletSession((req: Request) => req.body?.walletAddress),
   async (req: WalletSessionRequest, res: Response) => {
     const input = identityInput(req.body);
@@ -155,6 +172,7 @@ externalIdentityRouter.post(
 externalIdentityRouter.delete(
   "/:provider/:subject",
   requireIdempotency,
+  externalIdentityLimiter,
   requireWalletSession((req: Request) => req.headers["x-wallet-address"]),
   async (req: WalletSessionRequest, res: Response) => {
     const provider = normalizeProvider(req.params.provider);

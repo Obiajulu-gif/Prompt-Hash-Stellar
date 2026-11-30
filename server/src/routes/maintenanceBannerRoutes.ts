@@ -1,5 +1,6 @@
 import { Router, type Response, type NextFunction } from "express";
 import { requireAdminScope, type AdminRequest } from "../middleware/adminAuth";
+import { rateLimit } from "../middleware/rateLimiter";
 import {
   maintenanceBannerService,
   MaintenanceBannerError,
@@ -13,6 +14,13 @@ import {
 } from "../models/MaintenanceBanner.js";
 
 export const maintenanceBannerRouter = Router();
+
+const maintenanceBannerAdminLimiter = rateLimit({
+  actionName: "maintenance-banner-admin",
+  windowMs: 60 * 1000,
+  maxRequests: 60,
+  message: "Too many maintenance banner admin requests.",
+});
 
 function handleError(err: unknown, res: Response, next: NextFunction): void {
   if (err instanceof MaintenanceBannerError) {
@@ -61,6 +69,7 @@ maintenanceBannerRouter.get("/metadata", (_req, res) => {
  */
 maintenanceBannerRouter.get(
   "/",
+  maintenanceBannerAdminLimiter,
   requireAdminScope("flags:write"),
   async (_req: AdminRequest, res: Response, next: NextFunction) => {
     try {
@@ -77,6 +86,7 @@ maintenanceBannerRouter.get(
  */
 maintenanceBannerRouter.get(
   "/:id",
+  maintenanceBannerAdminLimiter,
   requireAdminScope("flags:write"),
   async (req: AdminRequest, res: Response, next: NextFunction) => {
     try {
@@ -97,6 +107,7 @@ maintenanceBannerRouter.get(
  */
 maintenanceBannerRouter.post(
   "/",
+  maintenanceBannerAdminLimiter,
   requireAdminScope("flags:write"),
   async (req: AdminRequest, res: Response, next: NextFunction) => {
     try {
@@ -119,6 +130,7 @@ maintenanceBannerRouter.post(
  */
 maintenanceBannerRouter.patch(
   "/:id",
+  maintenanceBannerAdminLimiter,
   requireAdminScope("flags:write"),
   async (req: AdminRequest, res: Response, next: NextFunction) => {
     try {
@@ -141,6 +153,7 @@ maintenanceBannerRouter.patch(
  */
 maintenanceBannerRouter.post(
   "/:id/enabled",
+  maintenanceBannerAdminLimiter,
   requireAdminScope("flags:write"),
   async (req: AdminRequest, res: Response, next: NextFunction) => {
     try {
@@ -163,6 +176,7 @@ maintenanceBannerRouter.post(
  */
 maintenanceBannerRouter.delete(
   "/:id",
+  maintenanceBannerAdminLimiter,
   requireAdminScope("flags:write"),
   async (req: AdminRequest, res: Response, next: NextFunction) => {
     try {

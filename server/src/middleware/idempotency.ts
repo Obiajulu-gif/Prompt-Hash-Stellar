@@ -83,13 +83,31 @@ export function requireIdempotency(
 
       let responseBody: unknown = null;
       let capturedJson = false;
+      let completed = false;
+      const completeOnce = (statusCode: number): Promise<void> => {
+        if (completed) return Promise.resolve();
+        completed = true;
+        return completeIdempotentRequest({
+          recordId: (decision.record as { _id?: unknown })._id,
+          statusCode,
+          responseBody,
+        }).catch((error: unknown) => {
+          logger.error("idempotency.complete_failed", {
+            method: req.method,
+            path: scope,
+            requestHash,
+            error: String(error),
+          });
+        });
+      };
       const originalJson = res.json.bind(res);
       const originalSend = res.send.bind(res);
       res.json = ((body: unknown) => {
         responseBody = body;
         capturedJson = true;
-        return originalJson(body);
-      }) as Response["json"];
+        const statusCode = res.statusCode;
+        return completeOnce(statusCode).then(() => originalJson(body));
+      }) as unknown as Response["json"];
       res.send = ((body?: unknown) => {
         // `res.json()` delegates to `res.send()` with the ALEADY-STRINGIFIED
         // payload. Without this guard the send wrapper overwrites the object
@@ -99,19 +117,15 @@ export function requireIdempotency(
         if (!capturedJson) {
           responseBody = body ?? null;
         }
-        return originalSend(body);
-      }) as Response["send"];
+        const statusCode = res.statusCode;
+        return completeOnce(statusCode).then(() => originalSend(body));
+      }) as unknown as Response["send"];
       res.once("finish", () => {
         logger.info("idempotency.completed", {
           method: req.method,
           path: scope,
           requestHash,
           statusCode: res.statusCode,
-        });
-        void completeIdempotentRequest({
-          recordId: (decision.record as { _id?: unknown })._id,
-          statusCode: res.statusCode,
-          responseBody,
         });
       });
       next();

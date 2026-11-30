@@ -20,10 +20,17 @@ test.describe('Prompt-Hash E2E Suite', () => {
     }
   });
 
-  test('should navigate the marketplace and click a prompt card', async ({ page }) => {
-    await page.goto('/', { waitUntil: 'networkidle' });
-    const promptCard = page.locator('a:has-text("View"), [class*="card"], h3').first();
-    await expect(promptCard).toBeVisible({ timeout: 15000 });
-    await promptCard.click();
+  test('should navigate from the landing page to the marketplace', async ({ page }) => {
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+
+    // The landing page always exposes this CTA; prompt cards depend on catalog
+    // data and contract configuration, so they are covered by the mocked buyer
+    // journey tests instead.
+    const browseLink = page.getByRole('link', { name: /browse marketplace/i });
+    await expect(browseLink).toBeVisible({ timeout: 15000 });
+    await browseLink.click();
+
+    await expect(page).toHaveURL(/\/browse$/);
+    await expect(page.getByRole('heading', { name: 'Marketplace' })).toBeVisible();
   });
 });
