@@ -9,13 +9,26 @@ const result = spawnSync(process.execPath, [tsc, "--noEmit", "--pretty", "false"
 const output = `${result.stdout || ""}${result.stderr || ""}`;
 process.stdout.write(output);
 
-const first = output.split(/\r?\n/).find((line) => /error TS\d+:/.test(line));
-if (first) {
+const lines = output.split(/\r?\n/);
+const firstIndex = lines.findIndex((line) => /error TS\d+:/.test(line));
+if (firstIndex >= 0) {
+  const first = lines[firstIndex];
   const escaped = first
     .replace(/%/g, "%25")
     .replace(/\r/g, "%0D")
     .replace(/\n/g, "%0A");
   process.stdout.write(`::error::LINT_FIRST=${escaped}\n`);
+
+  const detailEnd = lines.findIndex(
+    (line, index) => index > firstIndex && /error TS\d+:/.test(line),
+  );
+  const details = lines
+    .slice(firstIndex, detailEnd < 0 ? firstIndex + 30 : detailEnd)
+    .join("\n")
+    .replace(/%/g, "%25")
+    .replace(/\r/g, "%0D")
+    .replace(/\n/g, "%0A");
+  process.stdout.write(`::error::LINT_DETAILS=${details}\n`);
 
   const match = first.match(/^(.+?)\((\d+),(\d+)\): error (TS\d+:.*)$/);
   if (match) {
