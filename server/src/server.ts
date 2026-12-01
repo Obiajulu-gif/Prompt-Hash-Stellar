@@ -41,9 +41,11 @@ import { supportAccessRouter } from "./routes/supportAccessRoutes";
 import { maintainerAccessRouter } from "./routes/maintainerAccessRoutes"; // #912
 import { editConflictRouter } from "./routes/editConflictRoutes"; // #1170
 import { capabilityGrantRouter } from "./routes/capabilityGrantRoutes"; // #1171
+import { policySimulationRouter } from "./routes/policySimulationRoutes"; // #1182
 import { recordMergeRouter } from "./routes/recordMergeRoutes"; // #902
 import { maintainerNoteRouter } from "./routes/maintainerNoteRoutes"; // #903
 import { failureEscalationRouter } from "./routes/failureEscalationRoutes"; // #904
+import { dryRunRouter } from "./routes/dryRunRoutes"; // #1140
 import { payoutLedgerRouter } from "./routes/payoutLedgerRoutes";
 import { entitlementRouter } from "./routes/entitlementRoutes";
 import { bundleRouter } from "./routes/bundleRoutes";
@@ -128,9 +130,12 @@ app.use("/api/admin/retention-holds", retentionHoldRouter);
 app.use("/api/admin/maintainer-grants", maintainerAccessRouter); // #912
 app.use("/api/concurrency/conflicts", editConflictRouter); // #1170
 app.use("/api/capabilities", capabilityGrantRouter); // #1171
+app.use("/api/admin/policy-simulation", policySimulationRouter); // #1182
+app.use("/api/policy-simulation", policySimulationRouter); // #1182
 app.use("/api/admin/record-merges", recordMergeRouter); // #902
 app.use("/api/admin/maintainer-notes", maintainerNoteRouter); // #903
 app.use("/api/admin/escalations", failureEscalationRouter); // #904
+app.use("/api/admin/dry-run", dryRunRouter); // #1140
 app.use("/api/analytics/lifecycle", lifecycleCaptureRouter);
 app.use("/api/admin/lifecycle-analytics", lifecycleReportRouter);
 
