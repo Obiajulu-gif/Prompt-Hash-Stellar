@@ -152,6 +152,139 @@ export class PolicyEvaluationError extends Error {
 }
 
 /**
+ * Linear-time safe regex-subset matcher (supports ^, $, ., [...], \d/\w/\s,
+ * and +, *, ? quantifiers, case-insensitively) without dynamic `new RegExp()`.
+ */
+function matchSafeRegexSubset(text: string, pattern: string): boolean {
+  if (!pattern || pattern.length > 128) return false;
+  const anchoredStart = pattern.startsWith("^");
+  const anchoredEnd = pattern.endsWith("$") && !pattern.endsWith("\\$");
+  const body = pattern.slice(anchoredStart ? 1 : 0, anchoredEnd ? -1 : undefined);
+
+  interface Atom {
+    matches: (ch: string) => boolean;
+    min: number;
+    max: number;
+  }
+
+  const atoms: Atom[] = [];
+  let idx = 0;
+  while (idx < body.length) {
+    let matches: (ch: string) => boolean;
+    const ch = body[idx];
+    if (ch === ".") {
+      matches = () => true;
+      idx += 1;
+    } else if (ch === "[") {
+      const close = body.indexOf("]", idx + 1);
+      if (close === -1) return false;
+      let cls = body.slice(idx + 1, close);
+      const negated = cls.startsWith("^");
+      if (negated) cls = cls.slice(1);
+      const chars = new Set<string>();
+      const ranges: Array<[number, number]> = [];
+      for (let j = 0; j < cls.length; j += 1) {
+        if (j + 2 < cls.length && cls[j + 1] === "-") {
+          ranges.push([
+            cls[j].toLowerCase().charCodeAt(0),
+            cls[j + 2].toLowerCase().charCodeAt(0),
+          ]);
+          j += 2;
+        } else {
+          chars.add(cls[j].toLowerCase());
+        }
+      }
+      matches = (c: string) => {
+        const lc = c.toLowerCase();
+        const code = lc.charCodeAt(0);
+        const inSet =
+          chars.has(lc) || ranges.some(([lo, hi]) => code >= lo && code <= hi);
+        return negated ? !inSet : inSet;
+      };
+      idx = close + 1;
+    } else if (ch === "\\" && idx + 1 < body.length) {
+      const esc = body[idx + 1];
+      if (esc === "d") {
+        matches = (c: string) => c >= "0" && c <= "9";
+      } else if (esc === "w") {
+        matches = (c: string) => /[a-z0-9_]/i.test(c);
+      } else if (esc === "s") {
+        matches = (c: string) => c === " " || c === "\t" || c === "\n" || c === "\r";
+      } else {
+        const target = esc.toLowerCase();
+        matches = (c: string) => c.toLowerCase() === target;
+      }
+      idx += 2;
+    } else {
+      const target = ch.toLowerCase();
+      matches = (c: string) => c.toLowerCase() === target;
+      idx += 1;
+    }
+
+    let min = 1;
+    let max = 1;
+    if (idx < body.length) {
+      const q = body[idx];
+      if (q === "+") {
+        min = 1;
+        max = Infinity;
+        idx += 1;
+      } else if (q === "*") {
+        min = 0;
+        max = Infinity;
+        idx += 1;
+      } else if (q === "?") {
+        min = 0;
+        max = 1;
+        idx += 1;
+      }
+    }
+    atoms.push({ matches, min, max });
+  }
+
+  const matchFrom = (ai: number, ti: number, memo: Set<number>): boolean => {
+    if (ai === atoms.length) {
+      return anchoredEnd ? ti === text.length : true;
+    }
+    const key = ai * (text.length + 1) + ti;
+    if (memo.has(key)) return false;
+
+    const atom = atoms[ai];
+    let count = 0;
+    let cur = ti;
+    while (count < atom.min) {
+      if (cur >= text.length || !atom.matches(text[cur])) {
+        memo.add(key);
+        return false;
+      }
+      cur += 1;
+      count += 1;
+    }
+
+    const positions: number[] = [cur];
+    while (count < atom.max && cur < text.length && atom.matches(text[cur])) {
+      cur += 1;
+      count += 1;
+      positions.push(cur);
+    }
+
+    for (let p = positions.length - 1; p >= 0; p -= 1) {
+      if (matchFrom(ai + 1, positions[p], memo)) return true;
+    }
+    memo.add(key);
+    return false;
+  };
+
+  if (anchoredStart) {
+    return matchFrom(0, 0, new Set());
+  }
+  for (let start = 0; start <= text.length; start += 1) {
+    if (matchFrom(0, start, new Set())) return true;
+  }
+  return false;
+}
+
+/**
  * Evaluates a single comparison predicate against a record field value.
  */
 export function evaluatePredicateCondition(
@@ -202,12 +335,7 @@ export function evaluatePredicateCondition(
       return false;
     case "regex":
       if (typeof recordValue === "string" && typeof targetValue === "string") {
-        try {
-          const re = new RegExp(targetValue, "i");
-          return re.test(recordValue);
-        } catch {
-          return false;
-        }
+        return matchSafeRegexSubset(recordValue, targetValue);
       }
       return false;
     default:
