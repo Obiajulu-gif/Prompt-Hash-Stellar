@@ -1343,9 +1343,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@creit.tech/stellar-wallets-kit@npm:^2.5.0":
-  version: 2.7.1
-  resolution: "@creit.tech/stellar-wallets-kit@npm:2.7.1"
+"@creit.tech/stellar-wallets-kit@npm:^2.8.0":
+  version: 2.8.0
+  resolution: "@creit.tech/stellar-wallets-kit@npm:2.8.0"
   dependencies:
     "@albedo-link/intent": "npm:0.12.0"
     "@creit.tech/xbull-wallet-connect": "npm:0.4.0"
@@ -1367,7 +1367,7 @@ __metadata:
     "@walletconnect/types": "npm:2.23.9"
     htm: "npm:3.1.1"
     preact: "npm:^10.29.0"
-  checksum: 10c0/1d0d6ee05166a9ac8c4b68e8d61402e44e0b1821185dd6e5e77b62bebe63e2d1ad75c9e10fa4ee0211b67e5fcf2c7963ac531349cbb1a03df76c975eecb7213b
+  checksum: 10c0/64c83faf9db59bc0384972861b88208ef7c86110b2a76a355b059112f4d51c1472f5ae5bf9d8903979a90e8632a0e7399fc8e3ad5a20d3538b54f2dfa56edd0f
   languageName: node
   linkType: hard
 
@@ -2920,7 +2920,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@prompthash/sdk@workspace:packages/sdk"
   dependencies:
-    "@stellar/stellar-sdk": "npm:^17.1.0"
+    "@stellar/stellar-sdk": "npm:^17.4.0"
     "@types/libsodium-wrappers": "npm:^0.7.14"
     "@types/uuid": "npm:^10.0.0"
     libsodium-wrappers: "npm:^0.8.4"
@@ -5334,19 +5334,19 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@stellar/design-system@npm:^4.0.2":
-  version: 4.0.2
-  resolution: "@stellar/design-system@npm:4.0.2"
+"@stellar/design-system@npm:^4.0.3":
+  version: 4.0.3
+  resolution: "@stellar/design-system@npm:4.0.3"
   dependencies:
     "@floating-ui/dom": "npm:^1.7.4"
     bignumber.js: "npm:^9.3.1"
-    lodash: "npm:^4.17.21"
+    lodash: "npm:^4.18.1"
     react-copy-to-clipboard-ts: "npm:^1.3.0"
     tslib: "npm:^2.8.1"
   peerDependencies:
     react: ">=18.x"
     react-dom: ">=18.x"
-  checksum: 10c0/e70b6a5c23470c25f069a3da62999dae091596c88d0e44c354b2124e292840d43e2bf8c98fd191aca0c027922dc4f6650a7fcaaec8621b34c0097359049d4ea1
+  checksum: 10c0/8c4c2d7c7ff2a4328c559adea49f439616f43182245fccfbb314c677b2502f95233b37ba870386f56cd6735e59cbfedc7e9371b7cce452be6efe0a40706353f5
   languageName: node
   linkType: hard
 
@@ -5388,9 +5388,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@stellar/stellar-sdk@npm:17.1.0":
-  version: 17.1.0
-  resolution: "@stellar/stellar-sdk@npm:17.1.0"
+"@stellar/stellar-sdk@npm:17.4.0":
+  version: 17.4.0
+  resolution: "@stellar/stellar-sdk@npm:17.4.0"
   dependencies:
     "@exodus/bytes": "npm:^1.15.1"
     "@noble/ed25519": "npm:^3.1.0"
@@ -5405,8 +5405,10 @@ __metadata:
     smol-toml: "npm:^1.6.1"
     uint8array-extras: "npm:^1.5.0"
   bin:
+    stellar-contract-bindings-typescript: bin/stellar-contract-bindings-typescript
     stellar-js: bin/stellar-js
-  checksum: 10c0/86c4225714e3b67eac5eb12f3ba5e3b5f1efdfeb8be7c2303caf13d917865b95b314e215c5e4756b62f2b07050929260567a5496427f52bc18dcbd5adbb990e5
+    stellar-sdk: bin/stellar-js
+  checksum: 10c0/46b57646203e0bb6e630090af8baf02253e41f9adde4ba6adcd05d4d514e9e207ebb591c103257f0104062ff3f9e758373adf34bd9fea4f6c0dbe3dcab00fc1d
   languageName: node
   linkType: hard
 
@@ -9888,6 +9890,18 @@ __metadata:
   languageName: node
   linkType: hard
 
+"express-rate-limit@npm:^8.7.5":
+  version: 8.7.5
+  resolution: "express-rate-limit@npm:8.7.5"
+  dependencies:
+    debug: "npm:^4.4.3"
+    ip-address: "npm:^10.2.0"
+  peerDependencies:
+    express: ">= 4.11"
+  checksum: 10c0/a050b858e2ff9dbc24b01e8dfe6a9ca243016454d1a7dfdca793038f89dd87fda2856be67c05e0fb0881a41ec8ee4fee1a7d4e678aee6b74a20fa4226a1d8217
+  languageName: node
+  linkType: hard
+
 "express@npm:^5.2.1":
   version: 5.2.1
   resolution: "express@npm:5.2.1"
@@ -10874,6 +10888,13 @@ __metadata:
   version: 2.0.3
   resolution: "internmap@npm:2.0.3"
   checksum: 10c0/8cedd57f07bbc22501516fbfc70447f0c6812871d471096fad9ea603516eacc2137b633633daf432c029712df0baefd793686388ddf5737e3ea15074b877f7ed
+  languageName: node
+  linkType: hard
+
+"ip-address@npm:^10.2.0":
+  version: 10.7.7
+  resolution: "ip-address@npm:10.7.7"
+  checksum: 10c0/e5a26726370aeea07c096fd996ad27cf34e73854e866c0ef06239af4b00d418e44b1608cbc5cd1101e247ffbd2c0c3fb03cc103a162c79a5d43769c0e9d0921c
   languageName: node
   linkType: hard
 
@@ -11908,7 +11929,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"lodash@npm:^4.17.21":
+"lodash@npm:^4.17.21, lodash@npm:^4.18.1":
   version: 4.18.1
   resolution: "lodash@npm:4.18.1"
   checksum: 10c0/757228fc68805c59789e82185135cf85f05d0b2d3d54631d680ca79ec21944ec8314d4533639a14b8bcfbd97a517e78960933041a5af17ecb693ec6eecb99a27
@@ -13819,7 +13840,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "prompt-hash-stellar@workspace:."
   dependencies:
-    "@creit.tech/stellar-wallets-kit": "npm:^2.5.0"
+    "@creit.tech/stellar-wallets-kit": "npm:^2.8.0"
     "@eslint/js": "npm:^10.0.1"
     "@hookform/resolvers": "npm:^5.5.7"
     "@jadonamite/automata-sdk": "npm:^1.0.1"
@@ -13836,9 +13857,9 @@ __metadata:
     "@radix-ui/react-tooltip": "npm:^1.2.11"
     "@sentry/react": "npm:^10.62.0"
     "@sentry/vite-plugin": "npm:^5.3.0"
-    "@stellar/design-system": "npm:^4.0.2"
+    "@stellar/design-system": "npm:^4.0.3"
     "@stellar/stellar-base": "npm:^15.0.0"
-    "@stellar/stellar-sdk": "npm:^17.1.0"
+    "@stellar/stellar-sdk": "npm:^17.4.0"
     "@tailwindcss/postcss": "npm:^4.3.3"
     "@tailwindcss/vite": "npm:^4.3.3"
     "@tanstack/query-sync-storage-persister": "npm:^5.101.4"
@@ -13911,7 +13932,7 @@ __metadata:
     "@prompthash/schema": "file:../packages/schema"
     "@prompthash/sdk": "file:../packages/sdk"
     "@sentry/node": "npm:^10.63.0"
-    "@stellar/stellar-sdk": "npm:^17.1.0"
+    "@stellar/stellar-sdk": "npm:^17.4.0"
     "@types/express": "npm:^5.0.6"
     "@types/node": "npm:^25.6.0"
     "@typescript-eslint/parser": "npm:^8.62.1"
@@ -13920,6 +13941,7 @@ __metadata:
     eslint: "npm:^10.2.1"
     express: "npm:^5.2.1"
     express-async-handler: "npm:^1.2.0"
+    express-rate-limit: "npm:^8.7.5"
     globals: "npm:^17.5.0"
     js-sha256: "npm:^1.0.0"
     mongodb-memory-server: "npm:^11.3.0"
