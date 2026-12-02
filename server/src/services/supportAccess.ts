@@ -21,6 +21,7 @@ import SupportAccessGrant, {
 } from "../models/SupportAccessGrant";
 import { recordAuditEvent } from "./auditTrail";
 import { deliverNotification } from "./notificationRouting";
+import { logger } from "./structuredLogger";
 
 export const DEFAULT_SUPPORT_GRANT_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 export const MAX_SUPPORT_GRANT_TTL_MS = 24 * 60 * 60 * 1000; // hard ceiling: 24 hours
@@ -309,10 +310,11 @@ export async function issueSupportGrant(
   } catch (err) {
     // Notice delivery must not roll back the grant; the audit trail still
     // records issuance, and ops can replay the notice by grantId.
-    console.error(
-      `[support-access] failed to deliver notice for ${grantId}:`,
-      err,
-    );
+    logger.error("Support access notice delivery failed", {
+      action: "support_access_notice_delivery",
+      grantId,
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 
   await recordAuditEvent({
@@ -407,10 +409,11 @@ export async function revokeSupportGrant(
     });
     noticeNotificationId = receipt.notificationId;
   } catch (err) {
-    console.error(
-      `[support-access] failed to deliver revocation notice for ${grantId}:`,
-      err,
-    );
+    logger.error("Support access revocation notice delivery failed", {
+      action: "support_access_revocation_notice_delivery",
+      grantId,
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 
   await recordAuditEvent({

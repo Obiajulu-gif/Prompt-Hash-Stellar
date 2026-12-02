@@ -24,7 +24,7 @@ export const DOMAIN_INVARIANTS = {
 
 export class DomainInvariantsService {
   static assertLedgerBalanceEntry(
-    entryType: "sale" | "fee" | "refund" | "adjustment" | "payout",
+    entryType: "sale" | "fee" | "refund" | "adjustment" | "payout" | "escrow_settlement",
     amount: number,
   ): InvariantResult {
     const isFiniteAmount = Number.isFinite(amount);
