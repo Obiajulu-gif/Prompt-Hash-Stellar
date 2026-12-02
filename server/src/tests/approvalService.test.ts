@@ -39,17 +39,20 @@ vi.mock("../models/Approval", () => {
   const m: any = {
     findOne: vi.fn(),
     findOneAndUpdate: vi.fn(),
+    updateOne: vi.fn(),
     create: vi.fn(),
   };
-  return m;
+  return { Approval: m, default: m };
 });
 
+import { Approval } from "../models/Approval";
 import { ApprovalService } from "../services/approvalService";
 import { Request, Response } from "express";
 
 describe("Approval Service", () => {
   beforeEach(() => {
-    vi.restoreAllMocks();
+    vi.resetAllMocks();
+    (Approval.updateOne as any).mockResolvedValue({ modifiedCount: 1 });
   });
 
   describe("ApprovalService.createApproval", () => {
@@ -85,8 +88,8 @@ describe("Approval Service", () => {
 
   describe("ApprovalService.evaluateApproval", () => {
     beforeEach(() => {
-      // Mock Approval.findOne
-      (Approval.findOne as any).mockResolvedValueOnce({
+      // Default lookup result; per-test mockResolvedValueOnce calls override it.
+      (Approval.findOne as any).mockResolvedValue({
         _id: "approval-1",
         actionId: "transfer-1",
         actionType: "ownershipTransfer",
@@ -183,20 +186,18 @@ describe("Approval Service", () => {
 
   describe("ApprovalService.checkProtectedActionApproval", () => {
     beforeEach(() => {
-      // Mock: no pending approval, but there's an approved one
-      (Approval.findOne as any)
-        .mockResolvedValueOnce(null) // no pending
-        .mockResolvedValueOnce({
-          _id: "approval-2",
-          actionId: "transfer-2",
-          actionType: "ownershipTransfer",
-          scope: "TRANSFER",
-          reason: "Approved earlier",
-          actor: "maintainer-1",
-          approvedAt: new Date(Date.now() - 30 * 1000),
-          expiresAt: new Date(Date.now() + 60 * 60 * 1000),
-          status: "approved",
-        });
+      // Default lookup result; per-test mockResolvedValueOnce calls override it.
+      (Approval.findOne as any).mockResolvedValue({
+        _id: "approval-2",
+        actionId: "transfer-2",
+        actionType: "ownershipTransfer",
+        scope: "TRANSFER",
+        reason: "Approved earlier",
+        actor: "maintainer-1",
+        approvedAt: new Date(Date.now() - 30 * 1000),
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+        status: "pending",
+      });
     });
 
     it("should accept when there's a valid approved approval (no pending)", async () => {
@@ -247,6 +248,18 @@ describe("Approval Service", () => {
         actor: "maintainer-1",
         approvedAt: new Date(),
         expiresAt: new Date(Date.now() - 60 * 60 * 1000), // expired
+        status: "pending",
+      });
+      // evaluateApproval() looks the approval up again by id.
+      (Approval.findOne as any).mockResolvedValueOnce({
+        _id: "approval-3",
+        actionId: "transfer-3",
+        actionType: "ownershipTransfer",
+        scope: "TRANSFER",
+        reason: "Expired approval",
+        actor: "maintainer-1",
+        approvedAt: new Date(),
+        expiresAt: new Date(Date.now() - 60 * 60 * 1000),
         status: "pending",
       });
 
