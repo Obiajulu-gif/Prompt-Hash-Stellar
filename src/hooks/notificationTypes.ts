@@ -4,22 +4,18 @@
  */
 export type NotificationType =
   | "prompt_update"
-  | "purchase_confirmed"
-  | "dispute_opened"
-  | "dispute_resolved"
-  | "payout_available"
-  | "moderation_action"
-  | "ownership_transfer"
-  | "system";
+  | "purchase_receipt"
+  | "security_alert"
+  | "account_lifecycle"
+  | "entitlement_update"
+  | "support_access_notice";
 
 /** Human-readable label for each notification type used in the UI. */
 export const NOTIFICATION_TYPE_LABELS: Record<NotificationType, string> = {
   prompt_update: "Prompt Update",
-  purchase_confirmed: "Purchase Confirmed",
-  dispute_opened: "Dispute Opened",
-  dispute_resolved: "Dispute Resolved",
-  payout_available: "Payout Available",
-  moderation_action: "Moderation Action",
-  ownership_transfer: "Ownership Transfer",
-  system: "System",
+  purchase_receipt: "Purchase Receipt",
+  security_alert: "Security Alert",
+  account_lifecycle: "Account Lifecycle",
+  entitlement_update: "Entitlement Update",
+  support_access_notice: "Support Access Notice",
 };

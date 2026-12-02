@@ -5,6 +5,7 @@ import PromptVersion from "../models/PromptVersion";
 import Purchase from "../models/Purchase";
 import User from "../models/User";
 import { deliverNotification } from "../services/notificationRouting";
+import { invalidatePromptCaches } from "../services/cacheService";
 
 /**
  * Authorization matrix for prompt lifecycle operations.
@@ -481,10 +482,4 @@ export const AdministrativeAction = async (req: Request, res: Response): Promise
 
 function currentPromptSchemaVersion(): number {
   return 2;
-}
-
-async function invalidatePromptCaches(_key: string): Promise<void> {
-  // Cache invalidation is handled by the cache layer; this hook exists so
-  // controllers can remain agnostic of the cache backend.
-  return;
 }
