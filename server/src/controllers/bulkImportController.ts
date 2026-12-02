@@ -14,6 +14,8 @@ import { provenanceService } from "../services/provenanceService";
 import { policyLimitService } from "../services/policyLimitService";
 import { logger } from "../services/structuredLogger";
 import { recordAuditEvent } from "../services/auditTrail";
+import { enforceContentAllowList, enforceUrlAllowList } from "../services/allowListPolicy";
+import { paramString } from "./requestParams";
 
 /**
  * Bulk Import Controller (Issue #929)
@@ -175,6 +177,33 @@ export async function bulkImportPrompts(
           );
         }
 
+        // Strict destination and content allow-lists (#1177)
+        const imageDecision = enforceUrlAllowList(item.image, "listing_image", {
+          expectedKind: "image",
+          context: "bulk_import_image",
+        });
+        if (!imageDecision.allowed) {
+          throw new Error(`image: ${imageDecision.message}`);
+        }
+        if (item.externalUrl) {
+          const extDecision = enforceUrlAllowList(
+            item.externalUrl,
+            "external_reference",
+            { context: "bulk_import_external_url" },
+          );
+          if (!extDecision.allowed) {
+            throw new Error(`externalUrl: ${extDecision.message}`);
+          }
+        }
+        const contentDecision = enforceContentAllowList(
+          { content: item.content, contentType: "text/markdown" },
+          "prompt_content",
+          { context: "bulk_import_content" },
+        );
+        if (!contentDecision.allowed) {
+          throw new Error(`content: ${contentDecision.message}`);
+        }
+
         if (dryRun) {
           // In dry-run mode, just validate without creating
           result.successfulItems++;
@@ -191,7 +220,7 @@ export async function bulkImportPrompts(
           .update(`${batchId}:${index}:prompt`)
           .digest("hex")
           .slice(0, 24);
-        const prompt = await execution.step(`prompt_${index}`, promptId, () =>
+        const prompt = (await execution.step(`prompt_${index}`, promptId, () =>
           Prompt.findOneAndUpdate(
             { _id: promptId },
             {
@@ -210,7 +239,7 @@ export async function bulkImportPrompts(
             },
             { upsert: true, new: true, runValidators: true },
           ),
-        );
+        )) as unknown as { _id: { toString(): string } };
 
         // Create provenance record
         const provenanceRecord = await provenanceService.createProvenanceRecord(
@@ -400,7 +429,7 @@ export async function getBulkImportStatus(
     const { batchId } = req.params;
 
     const provenanceRecords = await provenanceService.queryProvenance({
-      batchId,
+      batchId: paramString(batchId),
       limit: 1000,
     });
 

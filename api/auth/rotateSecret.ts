@@ -7,7 +7,6 @@
  */
 
 import { randomBytes, createCipheriv, createDecipheriv, scryptSync } from "crypto";
-import { isPlaceholder } from "../../src/lib/validation/envValidator";
 import { AdminTokenError, verifyAdminToken } from "../../server/src/services/adminToken";
 import { recordAuditEvent } from "../../server/src/services/auditTrail";
 
@@ -317,7 +316,7 @@ export default async function handler(req: any, res: any) {
       newVersion: result.newVersion,
       gracePeriodMs: config.gracePeriodMs,
     });
-  } catch (error) {
+  } catch {
     res.status(500).json({ error: "Rotation failed" });
   }
 }
