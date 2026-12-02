@@ -42,20 +42,16 @@ function timeAgo(timestamp: string | Date): string {
 function NotificationIcon({ type }: { type: NotificationType }) {
   const base = "h-3.5 w-3.5";
   switch (type) {
-    case "purchase_confirmed":
+    case "purchase_receipt":
       return <ShoppingBag className={base} />;
-    case "dispute_opened":
+    case "security_alert":
       return <AlertCircle className={base} />;
-    case "dispute_resolved":
-      return <CheckCircle2 className={base} />;
-    case "payout_available":
-      return <CheckCircle2 className={base} />;
-    case "moderation_action":
-      return <ShieldAlert className={base} />;
-    case "ownership_transfer":
+    case "account_lifecycle":
       return <UserCheck className={base} />;
-    case "system":
-      return <Bell className={base} />;
+    case "entitlement_update":
+      return <CheckCircle2 className={base} />;
+    case "support_access_notice":
+      return <ShieldAlert className={base} />;
     case "prompt_update":
     default:
       return <RefreshCw className={base} />;
@@ -64,20 +60,16 @@ function NotificationIcon({ type }: { type: NotificationType }) {
 
 function iconBgFor(type: NotificationType): string {
   switch (type) {
-    case "purchase_confirmed":
+    case "purchase_receipt":
       return "bg-emerald-400/10 text-emerald-300";
-    case "dispute_opened":
+    case "security_alert":
       return "bg-red-400/10 text-red-300";
-    case "dispute_resolved":
-      return "bg-blue-400/10 text-blue-300";
-    case "payout_available":
-      return "bg-emerald-400/10 text-emerald-300";
-    case "moderation_action":
-      return "bg-orange-400/10 text-orange-300";
-    case "ownership_transfer":
+    case "account_lifecycle":
       return "bg-purple-400/10 text-purple-300";
-    case "system":
-      return "bg-slate-400/10 text-slate-300";
+    case "entitlement_update":
+      return "bg-blue-400/10 text-blue-300";
+    case "support_access_notice":
+      return "bg-orange-400/10 text-orange-300";
     case "prompt_update":
     default:
       return "bg-amber-400/10 text-amber-300";
@@ -87,14 +79,12 @@ function iconBgFor(type: NotificationType): string {
 // ── Preferences panel ──────────────────────────────────────────────────────
 
 const ALL_TYPES: NotificationType[] = [
-  "purchase_confirmed",
-  "dispute_opened",
-  "dispute_resolved",
-  "payout_available",
-  "moderation_action",
-  "ownership_transfer",
   "prompt_update",
-  "system",
+  "purchase_receipt",
+  "security_alert",
+  "account_lifecycle",
+  "entitlement_update",
+  "support_access_notice",
 ];
 
 function PreferencesPanel({

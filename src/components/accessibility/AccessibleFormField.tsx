@@ -4,7 +4,7 @@
  */
 
 import React, { ReactNode } from 'react';
-import { getFormFieldAriaAttrs, getErrorMessageProps, getHelpTextProps, getLabelProps, getRequiredIndicator } from '@/lib/accessibility/formHelpers';
+import { getFormFieldAriaAttrs, renderErrorMessage, renderLabel } from '@/lib/accessibility/formHelpers';
 
 export interface AccessibleFormFieldProps {
   fieldId: string;
@@ -26,38 +26,35 @@ export function AccessibleFormField({
   className = '',
 }: AccessibleFormFieldProps) {
   const hasError = !!error;
+  const helpTextId = helpText ? `${fieldId}-hint` : undefined;
   const ariaAttrs = getFormFieldAriaAttrs({
     fieldId,
     hasError,
     errorMessage: error,
-    helpText,
+    helpTextId,
     isRequired,
   });
 
-  const labelProps = getLabelProps(fieldId, label);
-  const errorProps = hasError ? getErrorMessageProps(fieldId) : null;
-  const helpProps = helpText && !hasError ? getHelpTextProps(fieldId) : null;
-
   return (
     <div className={`space-y-2 ${className}`}>
-      <label {...labelProps}>
+      <label {...renderLabel(fieldId, label, isRequired)}>
         {label}
-        {isRequired && getRequiredIndicator()}
+        {isRequired && <span aria-hidden="true" className="ml-1 text-red-400">*</span>}
       </label>
-      
+
       {/* Clone children and inject aria attributes */}
       {React.isValidElement(children)
-        ? React.cloneElement(children as React.ReactElement<any>, ariaAttrs)
+        ? React.cloneElement(children as React.ReactElement<any>, { id: fieldId, ...ariaAttrs })
         : children}
-      
-      {errorProps && (
-        <div {...errorProps}>
+
+      {hasError && error && (
+        <div {...renderErrorMessage(fieldId, error)}>
           {error}
         </div>
       )}
-      
-      {helpProps && (
-        <div {...helpProps}>
+
+      {helpText && !hasError && (
+        <div id={helpTextId} className="mt-1 text-xs text-slate-400">
           {helpText}
         </div>
       )}

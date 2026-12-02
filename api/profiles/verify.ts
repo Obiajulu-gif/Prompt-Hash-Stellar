@@ -102,11 +102,6 @@ async function handler(
     // or a verification registry
 
     const verified = action === "grant";
-    const verificationData = {
-      verified,
-      verifiedAt: verified ? new Date().toISOString() : undefined,
-      verifiedBy: verified ? String(adminWallet) : undefined,
-    };
 
     req.logger?.info({
       profileAddress,

@@ -16,26 +16,26 @@ const plugins = [
   wasm(),
 ];
 
-// 2. ONLY dynamic require/inject Sentry if an auth token is physically available in the environment (e.g., inside CI)
-if (process.env.SENTRY_AUTH_TOKEN) {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { sentryVitePlugin } = require("@sentry/vite-plugin");
-    plugins.push(
-      sentryVitePlugin({
-        org: process.env.SENTRY_ORG,
-        project: process.env.SENTRY_PROJECT,
-        authToken: process.env.SENTRY_AUTH_TOKEN,
-        telemetry: false,
-      })
-    );
-  } catch (e) {
-    console.warn("Sentry plugin configuration found but module package files could not be evaluated.");
+export default defineConfig(async () => {
+  // ONLY inject Sentry if an auth token is physically available in the environment (e.g., inside CI)
+  if (process.env.SENTRY_AUTH_TOKEN) {
+    try {
+      const { sentryVitePlugin } = await import("@sentry/vite-plugin");
+      plugins.push(
+        sentryVitePlugin({
+          org: process.env.SENTRY_ORG,
+          project: process.env.SENTRY_PROJECT,
+          authToken: process.env.SENTRY_AUTH_TOKEN,
+          telemetry: false,
+        })
+      );
+    } catch {
+      console.warn("Sentry plugin configuration found but module package files could not be evaluated.");
+    }
   }
-}
 
-export default defineConfig({
-  plugins,
+  return {
+    plugins,
   resolve: {
       alias: {
         "@": path.resolve(__dirname, "./src"),
@@ -117,4 +117,5 @@ export default defineConfig({
         },
       },
     },
+  };
 });

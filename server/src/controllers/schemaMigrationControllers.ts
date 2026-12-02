@@ -80,10 +80,13 @@ export const GetSchemaMigrationMatrix = async (
     const actor = assertAdminAccess(req, "schema:read");
 
     const rawToVersion = req.query?.toVersion;
-    const targetVersion =
-      rawToVersion === undefined || rawToVersion === ""
-        ? NEXT_PROMPT_SCHEMA_VERSION
-        : Number(rawToVersion);
+    const hasToVersionParam =
+      typeof rawToVersion === "string"
+        ? rawToVersion.trim().length > 0
+        : typeof rawToVersion === "number";
+    const targetVersion = hasToVersionParam
+      ? Number(rawToVersion)
+      : NEXT_PROMPT_SCHEMA_VERSION;
 
     if (!Number.isInteger(targetVersion) || targetVersion < 1) {
       throw new SchemaMigrationMatrixError(
@@ -94,20 +97,25 @@ export const GetSchemaMigrationMatrix = async (
 
     let fixtures: MigrationFixtureName[] | undefined;
     const rawFixtures = req.query?.fixtures;
-    if (typeof rawFixtures === "string" && rawFixtures.trim().length > 0) {
+    if (typeof rawFixtures === "string") {
       const names = rawFixtures
         .split(",")
         .map((part) => part.trim())
         .filter(Boolean);
-      for (const name of names) {
-        if (!isMigrationFixtureName(name)) {
-          throw new SchemaMigrationMatrixError(
-            "invalid_fixture_name",
-            `Unknown migration fixture "${name}". Supported fixtures: ${MIGRATION_FIXTURE_NAMES.join(", ")}.`,
-          );
+      if (names.length > 0) {
+        const resolvedNames: MigrationFixtureName[] = [];
+        for (const name of names) {
+          const matched = resolveFixtureFromCatalog(name);
+          if (!matched) {
+            throw new SchemaMigrationMatrixError(
+              "invalid_fixture_name",
+              `Unknown migration fixture "${name}". Supported fixtures: ${MIGRATION_FIXTURE_NAMES.join(", ")}.`,
+            );
+          }
+          resolvedNames.push(matched);
         }
+        fixtures = resolvedNames;
       }
-      fixtures = names as MigrationFixtureName[];
     }
 
     const matrix = await buildSchemaMigrationCompatibilityMatrix({
@@ -135,39 +143,57 @@ export const GetSchemaMigrationFixtures = async (
   try {
     assertAdminAccess(req, "schema:read");
 
-    const requestedName = req.query?.name;
-    if (typeof requestedName === "string" && requestedName.trim().length > 0) {
-      const trimmed = requestedName.trim();
-      if (!isMigrationFixtureName(trimmed)) {
-        throw new SchemaMigrationMatrixError(
-          "invalid_fixture_name",
-          `Unknown migration fixture "${trimmed}". Supported fixtures: ${MIGRATION_FIXTURE_NAMES.join(", ")}.`,
-        );
-      }
-      const records = await loadMigrationFixture(trimmed);
-      return res.status(200).json({
-        fixture: MIGRATION_FIXTURE_CATALOG[trimmed],
-        records,
-      });
-    }
-
     const catalog = await Promise.all(
       MIGRATION_FIXTURE_NAMES.map(async (name) => {
         const records = await loadMigrationFixture(name);
         return {
-          ...MIGRATION_FIXTURE_CATALOG[name],
+          fixture: MIGRATION_FIXTURE_CATALOG[name],
+          records,
           recordCount: records.length,
         };
       }),
     );
 
+    const requestedName =
+      typeof req.query?.name === "string" ? req.query.name.trim() : "";
+    if (!requestedName) {
+      return res.status(200).json({
+        fixtures: catalog.map((entry) => ({
+          ...entry.fixture,
+          recordCount: entry.recordCount,
+        })),
+      });
+    }
+
+    const selectedEntry = catalog.find(
+      (entry) => entry.fixture.name === requestedName,
+    );
+    if (!selectedEntry) {
+      throw new SchemaMigrationMatrixError(
+        "invalid_fixture_name",
+        `Unknown migration fixture "${requestedName}". Supported fixtures: ${MIGRATION_FIXTURE_NAMES.join(", ")}.`,
+      );
+    }
+
     return res.status(200).json({
-      fixtures: catalog,
+      fixture: selectedEntry.fixture,
+      records: selectedEntry.records,
     });
   } catch (err) {
     return sendControllerError(res, err);
   }
 };
+
+function resolveFixtureFromCatalog(
+  candidate: unknown,
+): MigrationFixtureName | null {
+  if (typeof candidate !== "string") {
+    return null;
+  }
+  const normalized = candidate.trim();
+  const matched = MIGRATION_FIXTURE_NAMES.find((name) => name === normalized);
+  return matched ?? null;
+}
 
 /**
  * POST /api/admin/schema-migrations/evaluate
@@ -181,10 +207,12 @@ export const EvaluateSchemaMigrationCompatibility = async (
     const actor = assertAdminAccess(req, "schema:write");
     const body = (req.body ?? {}) as Record<string, unknown>;
 
-    const targetVersion =
-      body.toVersion === undefined
-        ? NEXT_PROMPT_SCHEMA_VERSION
-        : Number(body.toVersion);
+    const hasToVersion =
+      typeof body.toVersion === "number" ||
+      (typeof body.toVersion === "string" && body.toVersion.trim().length > 0);
+    const targetVersion = hasToVersion
+      ? Number(body.toVersion)
+      : NEXT_PROMPT_SCHEMA_VERSION;
 
     if (!Number.isInteger(targetVersion) || targetVersion < 1) {
       throw new SchemaMigrationMatrixError(
@@ -193,33 +221,38 @@ export const EvaluateSchemaMigrationCompatibility = async (
       );
     }
 
-    if (body.fixture !== undefined) {
-      if (!isMigrationFixtureName(body.fixture)) {
-        throw new SchemaMigrationMatrixError(
-          "invalid_fixture_name",
-          `Unknown migration fixture "${String(body.fixture)}". Supported fixtures: ${MIGRATION_FIXTURE_NAMES.join(", ")}.`,
-        );
-      }
-      const cell = await evaluateMigrationFixtureCell(body.fixture, targetVersion);
+    const recordsInput = Array.isArray(body.records) ? body.records : null;
+    if (recordsInput) {
+      const report = verifyMigrationFixtureSet(recordsInput, targetVersion);
       return res.status(200).json({
         evaluatedBy: actor,
-        mode: "fixture",
-        cell,
+        mode: "records",
+        report,
       });
     }
 
-    if (!Array.isArray(body.records)) {
+    const fixtureCandidate =
+      typeof body.fixture === "string" ? body.fixture.trim() : "";
+    if (!fixtureCandidate && !Object.prototype.hasOwnProperty.call(body, "fixture")) {
       throw new SchemaMigrationMatrixError(
         "invalid_records_payload",
         "Request body must provide either a valid `fixture` name or a `records` array.",
       );
     }
 
-    const report = verifyMigrationFixtureSet(body.records, targetVersion);
+    const matchedFixture = resolveFixtureFromCatalog(fixtureCandidate);
+    if (!matchedFixture) {
+      throw new SchemaMigrationMatrixError(
+        "invalid_fixture_name",
+        `Unknown migration fixture "${String(body.fixture)}". Supported fixtures: ${MIGRATION_FIXTURE_NAMES.join(", ")}.`,
+      );
+    }
+
+    const cell = await evaluateMigrationFixtureCell(matchedFixture, targetVersion);
     return res.status(200).json({
       evaluatedBy: actor,
-      mode: "records",
-      report,
+      mode: "fixture",
+      cell,
     });
   } catch (err) {
     return sendControllerError(res, err);
