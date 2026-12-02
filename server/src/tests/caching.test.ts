@@ -74,7 +74,10 @@ vi.mock("../models/Prompt", () => {
       findOne: vi.fn(),
       findOneAndUpdate: vi.fn(),
       findByIdAndUpdate: vi.fn(),
-      findById: vi.fn(),
+      findById: vi.fn(() => ({
+        select: vi.fn().mockReturnThis(),
+        lean: vi.fn().mockResolvedValue({ owner: "user-creator-1" }),
+      })),
     },
   };
 });
@@ -103,6 +106,7 @@ vi.mock("../models/Notification", () => ({
   default: {
     create: vi.fn().mockResolvedValue({}),
   },
+  NOTIFICATION_TYPES: ["prompt_update", "purchase_confirmed", "system"],
 }));
 
 vi.mock("../services/webhookOutbox", () => ({

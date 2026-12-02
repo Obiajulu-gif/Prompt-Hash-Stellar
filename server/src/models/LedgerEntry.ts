@@ -1,6 +1,12 @@
 import mongoose, { Schema, Document } from "mongoose";
 
-export type LedgerEntryType = "sale" | "fee" | "refund" | "adjustment" | "payout";
+export type LedgerEntryType =
+  | "sale"
+  | "fee"
+  | "refund"
+  | "adjustment"
+  | "payout"
+  | "escrow_settlement";
 
 export interface ILedgerEntry extends Document {
   entryType: LedgerEntryType;
@@ -21,7 +27,7 @@ const LedgerEntrySchema: Schema = new Schema(
     entryType: {
       type: String,
       required: true,
-      enum: ["sale", "fee", "refund", "adjustment", "payout"],
+      enum: ["sale", "fee", "refund", "adjustment", "payout", "escrow_settlement"],
       index: true,
     },
     creatorAddress: {
