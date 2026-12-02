@@ -4,13 +4,8 @@ import type { NotificationType } from "./notificationTypes";
 
 export type { NotificationType };
 
-export type BuyerNotificationType =
-  | "prompt_update"
-  | "purchase_receipt"
-  | "security_alert"
-  | "account_lifecycle"
-  | "entitlement_update"
-  | "support_access_notice";
+/** Notification types stored by the API are the shared `NotificationType` values. */
+export type BuyerNotificationType = NotificationType;
 
 export interface BuyerNotification {
   _id: string;

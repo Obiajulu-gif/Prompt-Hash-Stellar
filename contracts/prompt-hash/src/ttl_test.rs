@@ -194,11 +194,10 @@ mod tests {
         ];
 
         for (family, max_ttl) in sample_families {
-            assert!(max_ttl > 0, "Family {} must have positive TTL", family);
+            assert!(max_ttl > 0, "Family {family} must have positive TTL");
             assert!(
                 max_ttl >= ONE_MONTH,
-                "Family {} TTL must be at least ONE_MONTH",
-                family
+                "Family {family} TTL must be at least ONE_MONTH"
             );
         }
     }
@@ -209,7 +208,7 @@ mod tests {
         match description {
             "Prompt" => DataKey::Prompt(1),
             "Purchase" => DataKey::Purchase(1, Address::generate(env)),
-            other => panic!("unexpected TTL parent description: {}", other),
+            other => panic!("unexpected TTL parent description: {other}"),
         }
     }
 
@@ -221,7 +220,7 @@ mod tests {
         let addr = Address::generate(&env);
         let children = [
             DataKey::PurchaseEscrow(1, addr.clone()),
-            DataKey::PurchaseDispute(1, addr.clone()),
+            DataKey::PurchaseDispute(1, addr),
             DataKey::ListingRevision(1, 0),
             DataKey::VoucherKey(1, soroban_sdk::BytesN::from_array(&env, &[0u8; 32])),
         ];
@@ -233,8 +232,7 @@ mod tests {
             let parent = parent_key_for(parent_description, &env);
             assert!(
                 get_ttl_for_key(&child) <= get_ttl_for_key(&parent),
-                "dependent key must not outlive parent {}",
-                parent_description
+                "dependent key must not outlive parent {parent_description}"
             );
         }
     }
@@ -258,7 +256,7 @@ mod tests {
         let env = Env::default();
         let addr = Address::generate(&env);
         assert!(matches!(
-            get_ttl_dependency(&DataKey::Purchase(1, addr.clone())),
+            get_ttl_dependency(&DataKey::Purchase(1, addr)),
             TTLDependency::Independent
         ));
         assert!(matches!(
