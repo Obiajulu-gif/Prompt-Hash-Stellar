@@ -1,7 +1,7 @@
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
-import { MARKDOWN_SANITIZE_SCHEMA, ALLOWED_PROTOCOLS, ALLOWED_IMAGE_PROTOCOLS } from "@/lib/preview/markdownPolicy";
+import { ALLOWED_ATTRIBUTES, MARKDOWN_SANITIZE_SCHEMA, ALLOWED_PROTOCOLS, ALLOWED_IMAGE_PROTOCOLS } from "@/lib/preview/markdownPolicy";
 import { sanitizeImageSrc, sanitizeLinkHref, truncatePreview } from "@/lib/preview/sanitize";
 
 /**
@@ -42,10 +42,7 @@ const sanitizeSchema = {
   attributes: {
     ...defaultSchema.attributes,
     // override with our allowlist — disallow style, on*, etc.
-    a: [
-      ...(defaultSchema.attributes?.a ?? []),
-      // we enforce only our list; filter later
-    ].filter((a: string) => ["href", "title", "rel", "target"].includes(a)),
+    a: [...ALLOWED_ATTRIBUTES.a],
     img: ["src", "alt", "title", "loading", "width", "height"],
     code: ["className"],
     pre: ["className"],
