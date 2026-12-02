@@ -5,6 +5,7 @@ import {
   type ListingSnapshot,
 } from "../../src/lib/auth/challenge";
 import { withObservability } from "../../src/lib/observability/wrapper";
+import type { logger } from "../../src/lib/observability/logger";
 import { checkRateLimit } from "../../src/lib/observability/rateLimiter";
 import { metrics } from "../../src/lib/observability/metrics";
 import {
@@ -18,11 +19,7 @@ import { sendApiError } from "../../src/lib/api/problemDetails";
 import { isPlaceholder } from "../../src/lib/validation/envValidator";
 
 type ExtendedRequest = VercelRequest & {
-  logger: {
-    info: (meta: any, msg: string) => void;
-    warn: (meta: any, msg: string) => void;
-    error: (msg: string) => void;
-  };
+  logger: ReturnType<typeof logger.child>;
   requestId?: string | null;
 };
 
@@ -169,9 +166,13 @@ async function handler(
       clientIp,
       reason: "unsupported_action",
     });
-    res
-      .status(400)
-      .json(apiError(ErrorCode.CHALLENGE_INVALID, "Unsupported challenge action."));
+    sendApiError(
+      req,
+      res,
+      ErrorCode.CHALLENGE_INVALID,
+      "Unsupported challenge action.",
+      { status: 400 },
+    );
     return;
   }
 

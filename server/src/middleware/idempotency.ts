@@ -6,11 +6,7 @@ import {
   replayStatus,
   validateIdempotencyKey,
 } from "../services/idempotencyService";
-import { serializeLogEntry } from "./correlation";
-
-function logDecision(level: "info" | "warn", event: string, fields: Record<string, unknown>) {
-  console[level](serializeLogEntry({ level, event, ...fields }));
-}
+import { logger } from "../services/structuredLogger";
 
 function errorResponse(res: Response, status: number, code: string, error: string) {
   return res.status(status).json({ code, error });
@@ -29,7 +25,7 @@ export function requireIdempotency(
   const key = req.get("Idempotency-Key");
   const keyError = validateIdempotencyKey(key);
   if (keyError) {
-    logDecision("info", "idempotency.key_invalid", {
+    logger.info("idempotency.key_invalid", {
       method: req.method,
       path: `${req.baseUrl}${req.path}`,
       reason: keyError,
@@ -47,7 +43,7 @@ export function requireIdempotency(
   void beginIdempotentRequest({ scope: storeScope, key: key as string, requestHash })
     .then((decision) => {
       if (decision.kind === "conflict") {
-        logDecision("warn", "idempotency.conflict", {
+        logger.warn("idempotency.conflict", {
           method: req.method,
           path: scope,
           requestHash,
@@ -56,7 +52,7 @@ export function requireIdempotency(
         return;
       }
       if (decision.kind === "expired") {
-        logDecision("warn", "idempotency.expired", {
+        logger.warn("idempotency.expired", {
           method: req.method,
           path: scope,
           requestHash,
@@ -65,7 +61,7 @@ export function requireIdempotency(
         return;
       }
       if (decision.kind === "in_progress") {
-        logDecision("info", "idempotency.in_progress", {
+        logger.info("idempotency.in_progress", {
           method: req.method,
           path: scope,
           requestHash,
@@ -74,7 +70,7 @@ export function requireIdempotency(
         return;
       }
       if (decision.kind === "replay") {
-        logDecision("info", "idempotency.replay", {
+        logger.info("idempotency.replay", {
           method: req.method,
           path: scope,
           requestHash,
@@ -87,13 +83,31 @@ export function requireIdempotency(
 
       let responseBody: unknown = null;
       let capturedJson = false;
+      let completed = false;
+      const completeOnce = (statusCode: number): Promise<void> => {
+        if (completed) return Promise.resolve();
+        completed = true;
+        return completeIdempotentRequest({
+          recordId: (decision.record as { _id?: unknown })._id,
+          statusCode,
+          responseBody,
+        }).catch((error: unknown) => {
+          logger.error("idempotency.complete_failed", {
+            method: req.method,
+            path: scope,
+            requestHash,
+            error: String(error),
+          });
+        });
+      };
       const originalJson = res.json.bind(res);
       const originalSend = res.send.bind(res);
       res.json = ((body: unknown) => {
         responseBody = body;
         capturedJson = true;
-        return originalJson(body);
-      }) as Response["json"];
+        const statusCode = res.statusCode;
+        return completeOnce(statusCode).then(() => originalJson(body));
+      }) as unknown as Response["json"];
       res.send = ((body?: unknown) => {
         // `res.json()` delegates to `res.send()` with the ALEADY-STRINGIFIED
         // payload. Without this guard the send wrapper overwrites the object
@@ -103,19 +117,15 @@ export function requireIdempotency(
         if (!capturedJson) {
           responseBody = body ?? null;
         }
-        return originalSend(body);
-      }) as Response["send"];
+        const statusCode = res.statusCode;
+        return completeOnce(statusCode).then(() => originalSend(body));
+      }) as unknown as Response["send"];
       res.once("finish", () => {
-        logDecision("info", "idempotency.completed", {
+        logger.info("idempotency.completed", {
           method: req.method,
           path: scope,
           requestHash,
           statusCode: res.statusCode,
-        });
-        void completeIdempotentRequest({
-          recordId: decision.record._id,
-          statusCode: res.statusCode,
-          responseBody,
         });
       });
       next();
