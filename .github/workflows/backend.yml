@@ -65,5 +65,8 @@ jobs:
           path: server/test-results/authz-matrix.json
           if-no-files-found: warn
 
+      - name: Run synthetic journey regression tests
+        run: npx vitest run src/tests/syntheticJourneyMonitor.test.ts
+
       - name: Build backend
         run: npm run build

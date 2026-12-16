@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   runSyntheticJourney,
+  runSyntheticMonitoringSuite,
+  startPeriodicMonitoring,
   type SyntheticMonitorConfig,
 } from "../services/syntheticJourneyMonitor";
 
@@ -179,5 +181,69 @@ describe("synthetic critical journey (#1039)", () => {
     expect(result.success).toBe(false);
     expect(result.failedStep).toBe("unlock");
     expect(result.steps[2].error).toBe("authorization_boundary_failed");
+  });
+
+  it("runs safe and authorized journeys independently and reports both outcomes", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json([{}]))
+      .mockResolvedValueOnce(json({ token: "probe-token", challenge: "probe-challenge" }))
+      .mockResolvedValueOnce(json({ code: "INVALID_SIGNATURE" }, 401))
+      .mockResolvedValueOnce(json([{}]))
+      .mockResolvedValueOnce(json({ token: "authorized-token", challenge: "authorized-challenge" }))
+      .mockResolvedValueOnce(json({ plaintext: "not included in report" }));
+    const result = await runSyntheticMonitoringSuite(
+      { ...config, includeAuthorized: true },
+      {
+        fetch: fetchMock,
+        signChallenge: () => "valid-signature",
+        sleep: vi.fn(),
+      },
+    );
+    expect(result.success).toBe(true);
+    expect(result.failedModes).toEqual([]);
+    expect(result.journeys.map((journey) => journey.mode)).toEqual([
+      "authorization-probe",
+      "authorized",
+    ]);
+    expect(JSON.stringify(result)).not.toContain("not included in report");
+  });
+
+  it("continues to the authorized journey when the authorization probe fails", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json([{}]))
+      .mockResolvedValueOnce(json({ token: "token", challenge: "challenge" }))
+      .mockResolvedValueOnce(json({ plaintext: "unexpected" }, 200))
+      .mockResolvedValueOnce(json([{}]))
+      .mockResolvedValueOnce(json({ token: "token", challenge: "challenge" }))
+      .mockResolvedValueOnce(json({ plaintext: "ok" }));
+    const result = await runSyntheticMonitoringSuite(
+      { ...config, includeAuthorized: true },
+      { fetch: fetchMock, signChallenge: () => "valid", sleep: vi.fn() },
+    );
+    expect(result.success).toBe(false);
+    expect(result.failedModes).toEqual(["authorization-probe"]);
+    expect(result.journeys).toHaveLength(2);
+    expect(result.journeys[1].success).toBe(true);
+  });
+
+  it("does not start overlapping scheduled probes when a run is still pending", async () => {
+    vi.useFakeTimers();
+    let release!: (value: Response) => void;
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => { release = resolve; }));
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const timer = startPeriodicMonitoring(config, { fetch: fetchMock }, 10);
+    try {
+      await vi.advanceTimersByTimeAsync(10);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalled();
+      release(json([{ onChainId: 42 }]));
+    } finally {
+      clearInterval(timer);
+      vi.useRealTimers();
+      info.mockRestore();
+      warn.mockRestore();
+    }
   });
 });
