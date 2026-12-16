@@ -105,6 +105,8 @@ export const AUDIT_ACTIONS = [
   "maintainer_grant_denied",
   // webhook/notification deduplication recovery (#1180)
   "webhook_dedupe_released",
+  // notification delivery receipt retry (#1344)
+  "notification_delivery_retried",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
