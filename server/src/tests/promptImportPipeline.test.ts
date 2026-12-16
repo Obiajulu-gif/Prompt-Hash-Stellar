@@ -6,6 +6,7 @@ import {
   createMemoryImportStore,
   previewPromptImport,
   rollbackPromptImport,
+  verifyImportReceipt,
   type StoredImportedPrompt,
 } from "../services/promptImportPipeline";
 import type { PromptImportRow } from "../services/promptImport";
@@ -147,6 +148,12 @@ describe("commitPromptImport", () => {
     ]);
     expect(receipt.quarantined).toHaveLength(1);
     expect(receipt.receiptHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(receipt.provenance.algorithm).toBe("sha256-chain-v1");
+    expect(receipt.provenance.records).toHaveLength(2);
+    expect(receipt.provenance.records[1].previousHash).toBe(
+      receipt.provenance.records[0].hash,
+    );
+    expect(verifyImportReceipt(receipt)).toBe(true);
 
     const updated = store
       .dump()
@@ -284,5 +291,50 @@ describe("rollbackPromptImport", () => {
       { externalId: "catalog-1", reason: "missing_snapshot" },
     ]);
     expect(store.dump()).toHaveLength(1);
+  });
+});
+
+
+describe("cryptographic import provenance", () => {
+  it("detects tampering with a row digest, predecessor, or receipt", async () => {
+    const store = createMemoryImportStore();
+    const rows = [makeRow({ externalId: "catalog-1" }), makeRow({ externalId: "catalog-2" })];
+    const preview = previewPromptImport(rows, await store.listExisting());
+    const receipt = await commitPromptImport(store, rows, { previewId: preview.previewId });
+
+    expect(verifyImportReceipt(receipt)).toBe(true);
+    expect(verifyImportReceipt({
+      ...receipt,
+      provenance: {
+        ...receipt.provenance,
+        records: receipt.provenance.records.map((entry, index) =>
+          index === 0 ? { ...entry, contentHash: "f".repeat(64) } : entry,
+        ),
+      },
+    })).toBe(false);
+    expect(verifyImportReceipt({
+      ...receipt,
+      provenance: { ...receipt.provenance, rootHash: "f".repeat(64) },
+    })).toBe(false);
+    expect(verifyImportReceipt({ ...receipt, rows: [] })).toBe(false);
+  });
+
+  it("stores row digests and restores the prior digest on rollback", async () => {
+    const prior = seedRecord("catalog-1", "GCREATOR", {
+      provenanceHash: "a".repeat(64),
+      previousProvenanceHash: "b".repeat(64),
+    });
+    const store = createMemoryImportStore([prior]);
+    const rows = [makeRow({ externalId: "catalog-1", title: "Changed" })];
+    const preview = previewPromptImport(rows, await store.listExisting());
+    const receipt = await commitPromptImport(store, rows, { previewId: preview.previewId });
+
+    const updated = store.dump()[0];
+    expect(updated.provenanceHash).toBe(receipt.provenance.records[0].hash);
+    expect(updated.previousProvenanceHash).toBe("0".repeat(64));
+
+    const report = await rollbackPromptImport(store, receipt);
+    expect(report.reverted).toBe(1);
+    expect(store.dump()[0].provenanceHash).toBe("a".repeat(64));
   });
 });
