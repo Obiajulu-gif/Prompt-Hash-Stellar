@@ -13,6 +13,7 @@
 import crypto from "crypto";
 import JobRecord from "../models/JobRecord";
 import type { JobType, JobPayload, EnqueueOptions, JobRecordDTO } from "./types";
+import { abortJob } from "./cancellationRegistry";
 
 const DEFAULT_MAX_ATTEMPTS = 5;
 const DEFAULT_BASE_DELAY_MS = 1000;
@@ -26,7 +27,7 @@ const DEFAULT_DEDUPE_WINDOW_MS = 60_000;
  * runs must get a fast, retryable rejection instead of growing the queue
  * without bound and starving settlement work.
  *
- * Limits count `pending` + `processing` jobs per type. Settlement and
+ * Limits count `pending` + active processing/cancellation jobs per type. Settlement and
  * entitlement repairs keep generous ceilings because they are the critical
  * path; expensive reporting/cleanup work is deliberately tighter.
  *
@@ -100,7 +101,7 @@ export async function getQueuePressure(
 ): Promise<QueuePressure> {
   const [rows, next] = await Promise.all([
     JobRecord.aggregate([
-      { $match: { type, status: { $in: ["pending", "processing"] } } },
+      { $match: { type, status: { $in: ["pending", "processing", "cancellation_requested"] } } },
       { $group: { _id: "$status", count: { $sum: 1 } } },
     ]),
     JobRecord.findOne({ type, status: "pending" })
@@ -113,7 +114,9 @@ export async function getQueuePressure(
   let processing = 0;
   for (const row of rows as Array<{ _id: string; count: number }>) {
     if (row._id === "pending") pending = row.count;
-    if (row._id === "processing") processing = row.count;
+    if (row._id === "processing" || row._id === "cancellation_requested") {
+      processing += row.count;
+    }
   }
   const total = pending + processing;
 
@@ -167,6 +170,13 @@ function toDto(doc: any): JobRecordDTO {
     nextRunAt: doc.nextRunAt,
     createdAt: doc.createdAt,
     archivedAt: doc.archivedAt ?? null,
+    cancellationRequestedAt: doc.cancellationRequestedAt ?? null,
+    cancellationRequestedBy: doc.cancellationRequestedBy ?? null,
+    cancellationReason: doc.cancellationReason ?? null,
+    cancelledAt: doc.cancelledAt ?? null,
+    cancellationResolvedAt: doc.cancellationResolvedAt ?? null,
+    cancellationResolvedBy: doc.cancellationResolvedBy ?? null,
+    cancellationResolutionReason: doc.cancellationResolutionReason ?? null,
   };
 }
 
@@ -196,14 +206,14 @@ export async function enqueueJob(
   const dedupeKey = options.dedupeKey ?? `${type}:${hashPayload(payload)}`;
   const dedupeWindowMs = options.dedupeWindowMs ?? DEFAULT_DEDUPE_WINDOW_MS;
 
-  // Idempotency: if a pending/processing job with same dedupeKey was created
-  // within the window, return it instead of duplicating.
+  // Idempotency includes a cancellation in progress; it is still active work
+  // until its cleanup finishes.
   if (dedupeKey) {
     const since = new Date(Date.now() - dedupeWindowMs);
     const existing = await JobRecord.findOne({
       type,
       dedupeKey,
-      status: { $in: ["pending", "processing"] },
+      status: { $in: ["pending", "processing", "cancellation_requested"] },
       createdAt: { $gte: since },
     }).sort({ createdAt: -1 });
     if (existing) {
@@ -271,9 +281,134 @@ export async function claimNextJob(workerId: string): Promise<JobRecordDTO | nul
 }
 
 export async function markJobCompleted(id: string): Promise<void> {
-  await JobRecord.findByIdAndUpdate(id, {
-    $set: { status: "completed", completedAt: new Date(), lastError: null },
-  });
+  await JobRecord.findOneAndUpdate(
+    { _id: id, status: { $in: ["pending", "processing"] } },
+    { $set: { status: "completed", completedAt: new Date(), lastError: null } },
+  );
+}
+
+export async function markProcessingJobCompleted(id: string): Promise<boolean> {
+  const completed = await JobRecord.findOneAndUpdate(
+    { _id: id, status: "processing" },
+    { $set: { status: "completed", completedAt: new Date(), lastError: null } },
+    { new: true },
+  );
+  return Boolean(completed);
+}
+
+export async function markJobCancelled(id: string): Promise<void> {
+  await JobRecord.findOneAndUpdate(
+    { _id: id, status: "cancellation_requested" },
+    {
+      $set: {
+        status: "cancelled",
+        cancelledAt: new Date(),
+        lockedAt: null,
+        lockedBy: null,
+      },
+    },
+  );
+}
+
+export async function markJobCancellationFailed(id: string, error: string): Promise<void> {
+  await JobRecord.findOneAndUpdate(
+    { _id: id, status: "cancellation_requested" },
+    {
+      $set: {
+        status: "failed",
+        lastError: `Cancellation cleanup failed: ${String(error).slice(0, 1800)}`,
+        lockedAt: null,
+        lockedBy: null,
+      },
+    },
+  );
+}
+
+export async function requestJobCancellation(
+  id: string,
+  requestedBy: string,
+  reason: string,
+): Promise<{ job: JobRecordDTO; outcome: "cancelled" | "requested" }> {
+  if (!requestedBy.trim()) throw new Error("requestedBy is required");
+  if (!reason.trim()) throw new Error("A cancellation reason is required");
+
+  const requestedAt = new Date();
+  const metadata = {
+    cancellationRequestedAt: requestedAt,
+    cancellationRequestedBy: requestedBy,
+    cancellationReason: reason.trim().slice(0, 500),
+  };
+
+  const pending = await JobRecord.findOneAndUpdate(
+    { _id: id, status: "pending" },
+    {
+      $set: {
+        ...metadata,
+        status: "cancelled",
+        cancelledAt: requestedAt,
+      },
+    },
+    { new: true },
+  );
+  if (pending) return { job: toDto(pending), outcome: "cancelled" };
+
+  const processing = await JobRecord.findOneAndUpdate(
+    { _id: id, status: "processing" },
+    { $set: { ...metadata, status: "cancellation_requested" } },
+    { new: true },
+  );
+  if (processing) {
+    abortJob(id);
+    return { job: toDto(processing), outcome: "requested" };
+  }
+
+  const current = await JobRecord.findById(id);
+  if (!current) throw new Error(`Job ${id} not found`);
+  if (current.status === "cancellation_requested") {
+    abortJob(id);
+    return { job: toDto(current), outcome: "requested" };
+  }
+  if (current.status === "cancelled") {
+    return { job: toDto(current), outcome: "cancelled" };
+  }
+  throw new Error(`Job ${id} cannot be cancelled (status=${current.status})`);
+}
+
+export async function resolveJobCancellation(
+  id: string,
+  resolvedBy: string,
+  reason: string,
+): Promise<JobRecordDTO> {
+  if (!resolvedBy.trim()) throw new Error("resolvedBy is required");
+  if (!reason.trim()) throw new Error("A cancellation resolution reason is required");
+
+  const resolved = await JobRecord.findOneAndUpdate(
+    {
+      _id: id,
+      $or: [
+        { status: "cancellation_requested" },
+        { status: "failed", lastError: /^Cancellation cleanup failed:/ },
+      ],
+    },
+    {
+      $set: {
+        status: "cancelled",
+        cancelledAt: new Date(),
+        cancellationResolvedAt: new Date(),
+        cancellationResolvedBy: resolvedBy,
+        cancellationResolutionReason: reason.trim().slice(0, 500),
+        lockedAt: null,
+        lockedBy: null,
+      },
+    },
+    { new: true },
+  );
+  if (!resolved) {
+    const current = await JobRecord.findById(id).select("status").lean();
+    if (!current) throw new Error(`Job ${id} not found`);
+    throw new Error(`Job ${id} has no unresolved cancellation (status=${current.status})`);
+  }
+  return toDto(resolved);
 }
 
 export async function markJobFailed(

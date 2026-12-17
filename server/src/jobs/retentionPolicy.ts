@@ -26,7 +26,7 @@ export const RETENTION_POLICIES = {
   exports: {
     retentionDays: 30,
     action: "archive-and-scrub",
-    eligibleStatuses: ["completed", "failed", "dead_letter"],
+    eligibleStatuses: ["completed", "failed", "dead_letter", "cancelled"],
   },
   supportEvidence: {
     retentionDays: 365,

@@ -105,4 +105,17 @@ export interface JobRecordDTO {
   nextRunAt: Date;
   createdAt: Date;
   archivedAt?: Date | null;
+  cancellationRequestedAt?: Date | null;
+  cancellationRequestedBy?: string | null;
+  cancellationReason?: string | null;
+  cancelledAt?: Date | null;
+  cancellationResolvedAt?: Date | null;
+  cancellationResolvedBy?: string | null;
+  cancellationResolutionReason?: string | null;
+}
+
+export interface JobExecutionContext {
+  signal: AbortSignal;
+  /** Register cleanup for temporary resources owned by this job. */
+  onCancel(cleanup: () => void | Promise<void>): void;
 }

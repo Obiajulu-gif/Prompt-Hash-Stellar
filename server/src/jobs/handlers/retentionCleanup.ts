@@ -6,7 +6,7 @@ import Report from "../../models/Report";
 import { logger } from "../../services/structuredLogger";
 import { getActiveHeldRecordIds } from "../../services/retentionHoldService";
 import { getRetentionCutoff } from "../retentionPolicy";
-import type { JobRecordDTO, RetentionCleanupPayload } from "../types";
+import type { JobExecutionContext, JobRecordDTO, RetentionCleanupPayload } from "../types";
 
 type ArchiveResult = {
   eligible: number;
@@ -41,7 +41,7 @@ async function archiveEligible(
   model: RetentionModel,
   filter: Record<string, unknown>,
   update: Record<string, unknown>,
-  options: { dryRun: boolean; batchSize: number; heldIds?: string[] },
+  options: { dryRun: boolean; batchSize: number; heldIds?: string[]; signal?: AbortSignal },
 ): Promise<ArchiveResult> {
   // Records covered by an active retention hold (disputes, investigations) are
   // excluded from every query below, independent of their per-record flag.
@@ -82,6 +82,7 @@ async function archiveEligible(
   let totalArchived = 0;
   let totalFailed = 0;
   for (;;) {
+    if (options.signal?.aborted) throw new Error("retention_cleanup cancellation requested");
     const documents = await model
       .find(eligibleFilter, { _id: 1 })
       .limit(options.batchSize)
@@ -130,6 +131,7 @@ export async function runRetentionCleanup(
     now?: Date;
     dryRun?: boolean;
     batchSize?: number;
+    signal?: AbortSignal;
   } = {},
 ): Promise<RetentionCleanupResult> {
   const now = options.now ?? new Date();
@@ -158,7 +160,7 @@ export async function runRetentionCleanup(
         {
           $set: { archivedAt: now, rawBody: "", rawHeaders: {}, errorMessage: null },
         },
-        { dryRun, batchSize, heldIds: held.inboundWebhookEvents },
+        { dryRun, batchSize, heldIds: held.inboundWebhookEvents, signal: options.signal },
       ),
     quarantinedEvents: await archiveEligible(
         QuarantinedEvent,
@@ -175,13 +177,13 @@ export async function runRetentionCleanup(
             errorDetails: "",
           },
         },
-        { dryRun, batchSize, heldIds: held.quarantinedEvents },
+        { dryRun, batchSize, heldIds: held.quarantinedEvents, signal: options.signal },
       ),
     exports: await archiveEligible(
         JobRecord,
         {
           type: "export_csv",
-          status: { $in: ["completed", "failed", "dead_letter"] },
+          status: { $in: ["completed", "failed", "dead_letter", "cancelled"] },
           $or: [
             { completedAt: { $lt: exportCutoff } },
             { completedAt: null, updatedAt: { $lt: exportCutoff } },
@@ -194,8 +196,14 @@ export async function runRetentionCleanup(
             lastError: null,
             attemptHistory: [],
           },
+          $unset: {
+            cancellationRequestedBy: "",
+            cancellationReason: "",
+            cancellationResolvedBy: "",
+            cancellationResolutionReason: "",
+          },
         },
-        { dryRun, batchSize, heldIds: held.exports },
+        { dryRun, batchSize, heldIds: held.exports, signal: options.signal },
       ),
     supportEvidence: await archiveEligible(
         Report,
@@ -215,7 +223,7 @@ export async function runRetentionCleanup(
             evidence: [],
           },
         },
-        { dryRun, batchSize, heldIds: held.supportEvidence },
+        { dryRun, batchSize, heldIds: held.supportEvidence, signal: options.signal },
       ),
   };
 
@@ -234,7 +242,10 @@ export async function runRetentionCleanup(
   return result;
 }
 
-export async function handleRetentionCleanup(job: JobRecordDTO): Promise<void> {
+export async function handleRetentionCleanup(
+  job: JobRecordDTO,
+  context?: JobExecutionContext,
+): Promise<void> {
   if (job.type !== "retention_cleanup") {
     throw new Error("retention_cleanup handler received a different job type");
   }
@@ -246,7 +257,7 @@ export async function handleRetentionCleanup(job: JobRecordDTO): Promise<void> {
   }
 
   try {
-    await runRetentionCleanup({ dryRun: payload.dryRun });
+    await runRetentionCleanup({ dryRun: payload.dryRun, signal: context?.signal });
   } catch (error) {
     logger.error("Retention cleanup failed", {
       action: "retentionCleanup",

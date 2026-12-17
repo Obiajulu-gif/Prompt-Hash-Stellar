@@ -84,10 +84,12 @@ export const JOB_AND_WEBHOOK_STATUS_PRECEDENCE: Readonly<Record<string, number>>
   verification_failed: 2,
   quarantined: 3,
   processing: 4,
+  cancellation_requested: 4,
   pending: 5,
   processed: 6,
   delivered: 6,
   completed: 6,
+  cancelled: 7,
   skipped: 7,
 });
 

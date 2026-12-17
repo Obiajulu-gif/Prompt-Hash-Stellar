@@ -11,10 +11,10 @@ failure fast and retryable instead of letting the queue starve settlement work.
 
 ## Semantics
 
-Admission counts **pending + processing** jobs per type. A job is admitted only
-when `pending + processing < limit`. The check reads the database on every
-enqueue, so it self-heals after a worker restart and never leaks an in-memory
-semaphore.
+Admission counts **pending + processing + cancellation_requested** jobs per
+type. A job is admitted only when that total is below the limit. The check reads
+the database on every enqueue, so it self-heals after a worker restart and
+never leaks an in-memory semaphore.
 
 Default ceilings (`DEFAULT_MAX_PENDING_BY_TYPE`):
 
@@ -50,10 +50,10 @@ tighter budget.
 - `429` — ceiling reached. The body is
   `{ error: "queue_backpressure", type, pending, processing, limit, retryAfterMs }`
   and the response carries `Retry-After` in seconds (minimum 1).
-- Idempotent retry — if a `pending`/`processing` job with the same dedupe key
-  exists inside the dedupe window, the original job is returned instead of a
-  429. A client retrying an accepted enqueue must not be punished for a full
-  queue.
+- Idempotent retry — if a `pending`/`processing`/`cancellation_requested` job
+  with the same dedupe key exists inside the dedupe window, the original job
+  is returned instead of a 429. A client retrying an accepted enqueue must not
+  be punished for a full queue.
 - `400` — unknown job type or invalid payload/options. Unknown types never
   reach the queue.
 
@@ -77,9 +77,10 @@ tighter budget.
   two processes can overshoot by the number of simultaneous admissions. The
   ceiling is a strict serial bound and a best-effort concurrent bound; worker
   concurrency caps the overshoot. Do not treat it as an exact semaphore.
-- **Workers stopped.** Processing jobs remain counted until they are completed
-  or reaped. If workers are down for a long time, `saturated` stays true by
-  design; raise the ceiling or fix the worker rather than deleting jobs.
+- **Workers stopped.** Processing and cancellation-requested jobs remain
+  counted until completed or recovered. If workers are down for a long time,
+  `saturated` stays true by design; raise the ceiling or fix the worker rather
+  than deleting jobs.
 - **Dedupe bypass.** A retry with the same dedupe key returns the existing job
   even when the queue is saturated. This is intentional and does not create a
   second unit of work.
