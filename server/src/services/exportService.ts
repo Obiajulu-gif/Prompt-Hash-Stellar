@@ -3,6 +3,16 @@ import { ExportRecord, type IExportRecord } from "../models/ExportRecord";
 import Prompt from "../models/Prompt";
 import { beginTransfer, TransferCancelledError } from "./transferExecution";
 import { hashWalletAddress } from "../services/auditTrail";
+import {
+  EXPORT_FIELD_POLICY_VERSION,
+  ExportFieldAuthError,
+  authorizeExportFields,
+  buildPromptMongooseSelect,
+  projectAuthorizedExportRecord,
+  verifyDownloadFieldAuthorization,
+  type ExportActorRole,
+  type ExportFieldAuthContext,
+} from "./exportFieldAuth";
 import crypto from "crypto";
 
 /**
@@ -42,8 +52,17 @@ async function isAuthorizedForExport(
  * Build a privacy-safe export record for a prompt.
  * Wallet addresses are hashed; raw sensitive data is excluded.
  */
-function buildExportPrompt(prompt: any, isSelfExport: boolean): any {
-  return {
+export interface ExportFieldOptions {
+  requestedFields?: readonly string[];
+  scopes?: readonly string[];
+  role?: ExportActorRole;
+}
+
+function buildExportPrompt(
+  prompt: any,
+  authorizedFields: readonly string[],
+): Record<string, unknown> {
+  const fullCandidate: Record<string, unknown> = {
     _id: prompt._id,
     onChainId: prompt.onChainId,
     title: prompt.title,
@@ -54,22 +73,25 @@ function buildExportPrompt(prompt: any, isSelfExport: boolean): any {
     ownerWalletHash: prompt.owner
       ? hashWalletAddress(String(prompt.owner))
       : null,
-    // Preserve upstream field-level authorization: cross-user admin exports
-    // omit contentHash; only the owner can export it for integrity checks.
-    ...(isSelfExport ? { contentHash: prompt.contentHash ?? null } : {}),
+    contentHash: prompt.contentHash ?? null,
     // Always exclude encryptedPrompt and full description.
     createdAt: prompt.createdAt,
     updatedAt: prompt.updatedAt,
     lifecycleState: prompt.lifecycleState,
   };
+  return projectAuthorizedExportRecord(fullCandidate, authorizedFields);
 }
 
 /**
  * Build a history entry for export.
  * Includes lifecycle events without exposing sensitive data.
  */
-function buildExportHistoryEntry(prompt: any, event: any): any {
-  return {
+function buildExportHistoryEntry(
+  prompt: any,
+  event: any,
+  authorizedFields: readonly string[],
+): Record<string, unknown> {
+  const fullCandidate: Record<string, unknown> = {
     promptId: prompt._id,
     event: event.to ?? event.action,
     result: event.from ?? event.result,
@@ -77,6 +99,66 @@ function buildExportHistoryEntry(prompt: any, event: any): any {
     // Wallet hash for privacy (may be null if event doesn't involve a wallet)
     walletHash: event.walletHash ?? null,
     lifecycleState: prompt.lifecycleState,
+  };
+  return projectAuthorizedExportRecord(fullCandidate, authorizedFields);
+}
+
+function resolveScopeFields(
+  scope: ExportScope,
+  ctx: ExportFieldAuthContext,
+  requestedFields?: readonly string[],
+): { promptFields: string[]; historyFields: string[]; allAuthorizedFields: string[] } {
+  if (scope === "prompt") {
+    const promptFields = authorizeExportFields("prompt", ctx, requestedFields);
+    return { promptFields, historyFields: [], allAuthorizedFields: promptFields };
+  }
+  if (scope === "history") {
+    const historyFields = authorizeExportFields("history", ctx, requestedFields);
+    return { promptFields: [], historyFields, allAuthorizedFields: historyFields };
+  }
+  if (requestedFields !== undefined) {
+    // Full scope with explicit field selection validates each field against
+    // its applicable record type without permitting forbidden or unauthorized fields.
+    const defaultPrompt = new Set(authorizeExportFields("prompt", ctx));
+    const defaultHistory = new Set(authorizeExportFields("history", ctx));
+    const promptReq: string[] = [];
+    const historyReq: string[] = [];
+    const unrecognized: string[] = [];
+    for (const raw of requestedFields) {
+      const field = typeof raw === "string" ? raw.trim() : "";
+      if (!field) continue;
+      if (defaultPrompt.has(field)) promptReq.push(field);
+      if (defaultHistory.has(field)) historyReq.push(field);
+      if (!defaultPrompt.has(field) && !defaultHistory.has(field)) {
+        unrecognized.push(field);
+      }
+    }
+    if (unrecognized.length > 0) {
+      // Delegate to prompt rules to produce canonical forbidden/unauthorized/unknown error.
+      authorizeExportFields("prompt", ctx, unrecognized);
+    }
+    const promptFields =
+      promptReq.length > 0 ? authorizeExportFields("prompt", ctx, promptReq) : [];
+    const historyFields =
+      historyReq.length > 0 ? authorizeExportFields("history", ctx, historyReq) : [];
+    if (promptFields.length === 0 && historyFields.length === 0) {
+      throw new ExportFieldAuthError(
+        "EMPTY_FIELD_SELECTION",
+        "At least one valid export field must be requested.",
+      );
+    }
+    return {
+      promptFields,
+      historyFields,
+      allAuthorizedFields: Array.from(new Set([...promptFields, ...historyFields])),
+    };
+  }
+  const promptFields = authorizeExportFields("prompt", ctx);
+  const historyFields = authorizeExportFields("history", ctx);
+  return {
+    promptFields,
+    historyFields,
+    allAuthorizedFields: Array.from(new Set([...promptFields, ...historyFields])),
   };
 }
 
@@ -98,6 +180,9 @@ export async function runUserExport(
     transferId?: string;
     signal?: AbortSignal;
     onStarted?: (id: string) => void;
+    requestedFields?: readonly string[];
+    scopes?: readonly string[];
+    role?: ExportActorRole;
   } = {},
 ): Promise<IExportRecord> {
   const userIdToExport = targetUserId || requestingUserId;
@@ -113,11 +198,27 @@ export async function runUserExport(
   if (!Object.values(EXPORT_SCOPES).includes(scope)) {
     throw Object.assign(new Error("Invalid export scope"), { status: 400 });
   }
+  const isSelfExport = requestingUserId === userIdToExport;
+  const fieldAuthCtx: ExportFieldAuthContext = {
+    isSelfExport,
+    role: options.role ?? (isSelfExport ? "owner" : "admin"),
+    scopes: options.scopes,
+  };
+  // Validate field-level authorization BEFORE creating any DB record or transfer.
+  const { allAuthorizedFields } = resolveScopeFields(
+    scope,
+    fieldAuthCtx,
+    options.requestedFields,
+  );
   await connectDb();
   const execution = await beginTransfer(
     requestingUserId,
     "export",
-    { userIdToExport, scope },
+    {
+      userIdToExport,
+      scope,
+      ...(options.requestedFields ? { fields: allAuthorizedFields } : {}),
+    },
     options.transferId,
     options.signal,
   );
@@ -141,6 +242,8 @@ export async function runUserExport(
               recordCount: 0,
               includeWalletHashes: true,
               includeHistory: scope !== "prompt",
+              authorizedFields: allAuthorizedFields,
+              fieldPolicyVersion: EXPORT_FIELD_POLICY_VERSION,
             },
             auditTrail: {
               action: "user_export_initiated",
@@ -155,7 +258,15 @@ export async function runUserExport(
     if (exportRecord.expiresAt <= now)
       throw new Error("Export expired; create a new transfer");
     const records = await collectExportRecords(
-      userIdToExport, scope, requestingUserId === userIdToExport, () => execution.check(),
+      userIdToExport,
+      scope,
+      isSelfExport,
+      () => execution.check(),
+      {
+        requestedFields: options.requestedFields,
+        scopes: options.scopes,
+        role: fieldAuthCtx.role,
+      },
     );
     const downloadUrl = `/api/exports/${exportId}/download`;
     const completed = await execution.step("publish", exportId, () =>
@@ -198,28 +309,43 @@ export async function collectExportRecords(
   scope: ExportScope,
   isSelfExport: boolean,
   check?: () => Promise<void>,
+  fieldOptions?: ExportFieldOptions,
 ): Promise<unknown[]> {
+  const fieldAuthCtx: ExportFieldAuthContext = {
+    isSelfExport,
+    role: fieldOptions?.role ?? (isSelfExport ? "owner" : "admin"),
+    scopes: fieldOptions?.scopes,
+  };
+  const { promptFields, historyFields } = resolveScopeFields(
+    scope,
+    fieldAuthCtx,
+    fieldOptions?.requestedFields,
+  );
+
   const records: any[] = [];
+  const selectProjection = buildPromptMongooseSelect(
+    promptFields,
+    scope !== "prompt" && historyFields.length > 0,
+  );
   // Cursor avoids loading the entire source collection before cancellation
   // can be observed. It is closed on success, failure and cancellation.
   const cursor = Prompt.find({ owner: userId })
-    .select(
-      "_id onChainId title category isActive price owner createdAt updatedAt lifecycleState lifecycleHistory" +
-        (isSelfExport ? " contentHash" : ""),
-    )
+    .select(selectProjection)
     .sort({ _id: 1 })
     .lean()
     .cursor();
   try {
     for await (const prompt of cursor) {
       await check?.();
-      if (scope !== "history")
-        records.push(buildExportPrompt(prompt, isSelfExport));
-      if (scope !== "prompt") {
+      if (scope !== "history" && promptFields.length > 0)
+        records.push(buildExportPrompt(prompt, promptFields));
+      if (scope !== "prompt" && historyFields.length > 0) {
         records.push(
           ...(prompt.lifecycleHistory ?? [])
             .slice(0, 100)
-            .map((event: any) => buildExportHistoryEntry(prompt, event)),
+            .map((event: any) =>
+              buildExportHistoryEntry(prompt, event, historyFields),
+            ),
         );
       }
     }
@@ -231,12 +357,28 @@ export async function collectExportRecords(
 }
 
 export function mayDownloadExport(
-  record: { userId: unknown; auditTrail?: { performedBy?: string } },
+  record: {
+    userId: unknown;
+    auditTrail?: { performedBy?: string };
+    metadata?: { authorizedFields?: readonly string[] };
+  },
   requester: string,
+  options?: { scopes?: readonly string[]; role?: ExportActorRole },
 ): boolean {
   if (!requester || !record.auditTrail?.performedBy) return false;
   const owner = String(record.userId);
-  return record.auditTrail.performedBy !== owner || requester === owner;
+  const ownerMatches = requester === owner;
+  if (record.auditTrail.performedBy === owner && !ownerMatches) return false;
+
+  // Re-verify field-level authorization on download so scope downgrades fail closed.
+  if (record.metadata?.authorizedFields && record.metadata.authorizedFields.length > 0) {
+    return verifyDownloadFieldAuthorization(record.metadata.authorizedFields, {
+      isSelfExport: ownerMatches,
+      role: options?.role ?? (ownerMatches ? "owner" : "admin"),
+      scopes: options?.scopes,
+    });
+  }
+  return true;
 }
 
 /**
