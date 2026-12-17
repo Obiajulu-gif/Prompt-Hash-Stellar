@@ -92,6 +92,8 @@ export interface EnqueueOptions {
    * tests and for callers with a tighter budget than the global default.
    */
   maxPending?: number;
+  /** Correlation ID of the request that caused this job. */
+  correlationId?: string;
 }
 
 export interface JobRecordDTO {
@@ -102,6 +104,7 @@ export interface JobRecordDTO {
   attempts: number;
   maxAttempts: number;
   lastError: string | null;
+  correlationId?: string | null;
   nextRunAt: Date;
   createdAt: Date;
   archivedAt?: Date | null;

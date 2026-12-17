@@ -25,6 +25,8 @@ const jobRecordSchema = new mongoose.Schema(
     payload: { type: mongoose.Schema.Types.Mixed, required: true },
     payloadVersion: { type: Number, required: true, default: 1 },
     dedupeKey: { type: String, index: true, sparse: true },
+    // Request that enqueued the job; kept across retries for log correlation.
+    correlationId: { type: String, default: null },
     attempts: { type: Number, default: 0 },
     maxAttempts: { type: Number, default: 5 },
     lastError: { type: String, default: null },
