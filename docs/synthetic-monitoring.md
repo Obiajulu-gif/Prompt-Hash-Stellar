@@ -1,8 +1,11 @@
-# Critical Journey Synthetic Monitor
+# Critical Journey Synthetic Monitoring
 
-The monitor exercises the deployed HTTP journey in order: public prompt lookup, wallet challenge issuance, and unlock. It is non-mutating: provision a dedicated prompt and buyer entitlement once; the monitor never purchases, publishes, or changes data.
+The monitor exercises the deployed marketplace unlock journey in order: public prompt discovery, wallet challenge issuance, and unlock. It supports two independently reported modes:
 
-Run a safe authorization probe (the default):
+- `authorization-probe` (safe default): sends an intentionally invalid signature and passes only when the API returns `401 INVALID_SIGNATURE`.
+- `authorized`: signs the exact challenge with a dedicated, pre-entitled synthetic buyer and passes only on a successful unlock.
+
+Run the safe authorization probe:
 
 ```sh
 SYNTHETIC_BASE_URL=https://preview.example \
@@ -11,20 +14,34 @@ SYNTHETIC_BUYER_ADDRESS=G... \
 npm --prefix server run monitor:synthetic
 ```
 
-For the full authorized path, additionally set `SYNTHETIC_MODE=authorized` and `SYNTHETIC_BUYER_SECRET` in the secret manager. Never use a funded production user wallet. Output contains only status, stable error code, attempt count, and latency; challenge tokens, signatures, plaintext, and wallet secrets are never emitted.
+Run both modes for a complete critical-journey check. This requires a dedicated synthetic wallet and its secret from the secret manager:
+
+```sh
+SYNTHETIC_MODE=both \
+SYNTHETIC_BASE_URL=https://preview.example \
+SYNTHETIC_PROMPT_ID=42 \
+SYNTHETIC_BUYER_SECRET=<secret-manager-injected-value> \
+npm --prefix server run monitor:synthetic
+```
+
+Never use a funded production user wallet. Output contains status, stable error code, attempt count, and latency only; challenge tokens, signatures, plaintext, and wallet secrets are never emitted. Suite mode runs both journeys even if one fails and reports each mode independently.
 
 ## Failure, retry, and alerting
 
-HTTP 408, 425, 429, and 5xx responses retry up to three attempts with exponential backoff. Validation and authorization failures do not retry. The journey stops at the first failed step, exits non-zero, and identifies that step. Alert after two consecutive failed runs to avoid paging on a single transient response; use step status/code to route browse failures to the marketplace/API owner and challenge/unlock failures to the auth/unlock owner.
+HTTP 408, 425, 429, and 5xx responses retry up to three attempts with exponential backoff. Validation and authorization failures do not retry. Each journey stops after its first failed step to avoid misleading cascades. A failure exits non-zero. Alert after two consecutive failed scheduled runs to avoid paging on one transient response; use the failed mode and step code to route browse failures to marketplace/API owners and challenge/unlock failures to auth/unlock owners.
 
-`authorization-probe` succeeds only when an intentionally invalid signature receives `401 INVALID_SIGNATURE`; a 2xx is a critical authorization-boundary failure. `authorized` succeeds only on a 2xx unlock response from the pre-entitled fixture.
+Unlock retries within one journey reuse the same idempotency key. Every new journey receives a unique correlation ID and idempotency key. The periodic scheduler skips a tick while the prior run remains in flight, preventing slow dependencies from multiplying probe traffic.
+
+## Authorization and safety boundary
+
+The safe probe is read-only except for issuing the normal short-lived challenge and intentionally exercising the invalid-signature rejection path. Authorized mode must use a dedicated pre-entitled fixture. The monitor never submits a purchase, publishes a prompt, or mutates marketplace records.
 
 ## Recovery and rollback
 
 - Missing prompt: restore/re-provision the immutable synthetic fixture or update `SYNTHETIC_PROMPT_ID` after verifying its entitlement.
-- 429: do not increase production limits first; reduce monitor frequency and confirm no duplicate schedulers are running.
+- 429: reduce monitor frequency and confirm no duplicate schedulers are running before changing production rate limits.
 - Secret rotation: update `SYNTHETIC_BUYER_SECRET` and its derived address atomically, then run once manually.
-- To disable the monitor during an incident, stop only its scheduler/cron entry. No application rollback is required and application traffic is unaffected.
-- If a deploy changes a route contract, keep the old monitor running until the new path passes once, then update the service and tests together. The API itself is not modified by this monitor.
+- Disable monitoring during an incident by stopping only its scheduler/cron entry. No application rollback is required and normal application traffic is unaffected.
+- If a deploy changes a route contract, keep the old monitor configuration until the new path passes, then update service and tests together. The application API contract is unchanged.
 
-Unlock retries reuse the journey's idempotency key. Each new journey gets a separate key, including concurrent journeys that start in the same millisecond.
+The monitor is intentionally external to the request path and does not register an unauthenticated route.

@@ -298,12 +298,68 @@ export async function runSyntheticJourney(
   };
 }
 
+export interface SyntheticSuiteConfig extends Omit<SyntheticMonitorConfig, "mode"> {
+  /** Run the real, pre-entitled unlock path in addition to the safe auth probe. */
+  includeAuthorized?: boolean;
+}
+
+export interface SyntheticSuiteResult {
+  timestamp: string;
+  success: boolean;
+  totalDurationMs: number;
+  journeys: SyntheticJourneyResult[];
+  failedModes: SyntheticMode[];
+}
+
+/**
+ * Runs the safe authorization-boundary journey and, when explicitly enabled,
+ * the pre-entitled successful-unlock journey. A failure in one mode never
+ * suppresses the other result, so operators receive a complete diagnostic set.
+ */
+export async function runSyntheticMonitoringSuite(
+  config: SyntheticSuiteConfig,
+  dependencies: SyntheticMonitorDependencies = { fetch: globalThis.fetch },
+): Promise<SyntheticSuiteResult> {
+  const now = dependencies.now ?? Date.now;
+  const startedAt = now();
+  const modes: SyntheticMode[] = config.includeAuthorized
+    ? ["authorization-probe", "authorized"]
+    : ["authorization-probe"];
+  const journeys: SyntheticJourneyResult[] = [];
+
+  for (const mode of modes) {
+    journeys.push(await runSyntheticJourney({ ...config, mode }, dependencies));
+  }
+
+  const failedModes = journeys
+    .filter((journey) => !journey.success)
+    .map((journey) => journey.mode);
+  return {
+    timestamp: new Date().toISOString(),
+    success: failedModes.length === 0,
+    totalDurationMs: now() - startedAt,
+    journeys,
+    failedModes,
+  };
+}
+
 export function startPeriodicMonitoring(
   config: SyntheticMonitorConfig,
   dependencies?: SyntheticMonitorDependencies,
   intervalMs = 60_000,
 ): ReturnType<typeof setInterval> {
+  let inFlight = false;
   return setInterval(() => {
+    // Never allow a slow remote dependency to create overlapping probe waves.
+    if (inFlight) {
+      console.warn(JSON.stringify({
+        event: "synthetic_journey",
+        success: false,
+        error: "previous_run_still_in_flight",
+      }));
+      return;
+    }
+    inFlight = true;
     void runSyntheticJourney(config, dependencies)
       .then((result) => {
         const log = result.success ? console.info : console.error;
@@ -317,7 +373,10 @@ export function startPeriodicMonitoring(
             error: "monitor_crashed",
           }),
         ),
-      );
+      )
+      .finally(() => {
+        inFlight = false;
+      });
   }, intervalMs);
 }
 
