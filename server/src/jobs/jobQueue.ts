@@ -349,6 +349,35 @@ export async function requeueDeadLetter(id: string): Promise<JobRecordDTO> {
   return toDto(updated!);
 }
 
+/** Longer than any healthy job should run; a live job past this would run twice. */
+export const DEFAULT_STALE_JOB_LEASE_MS = 15 * 60_000;
+
+/**
+ * Release jobs left in `processing` by a worker that died. The abandoned run
+ * counts as an attempt, so a job that keeps killing its worker is dead-lettered.
+ * Safe to run from several processes and to repeat after an interruption.
+ */
+export async function recoverStaleJobs(
+  leaseMs = DEFAULT_STALE_JOB_LEASE_MS,
+  now = new Date()
+): Promise<{ requeued: number; deadLettered: number }> {
+  const stale = { status: "processing", lockedAt: { $lt: new Date(now.getTime() - leaseMs) } };
+  const error = "Worker lease expired";
+  const release = (status: "pending" | "dead_letter") => ({
+    $set: { status, lastError: error, nextRunAt: now, lockedAt: null, lockedBy: null },
+    $inc: { attempts: 1 },
+    $push: { attemptHistory: { $each: [{ at: now, error }], $slice: -10 } },
+  });
+
+  // Exhausted jobs first, so the second update cannot pick them up.
+  const dead = await JobRecord.updateMany(
+    { ...stale, $expr: { $gte: [{ $add: ["$attempts", 1] }, "$maxAttempts"] } },
+    release("dead_letter")
+  );
+  const requeued = await JobRecord.updateMany(stale, release("pending"));
+  return { requeued: requeued.modifiedCount, deadLettered: dead.modifiedCount };
+}
+
 // ── Helpers for tests / observability ───────────────────────────────────────
 
 export async function countJobsByStatus(): Promise<Record<string, number>> {
