@@ -129,6 +129,7 @@ function redactValue(
   value: unknown,
   depth: number,
   opts: Required<RedactionOptions>,
+  seen: WeakSet<object>,
 ): unknown {
   if (depth > opts.maxDepth) return "[TRUNCATED]";
 
@@ -140,10 +141,17 @@ function redactValue(
   if (value === null || typeof value !== "object") return value;
 
   if (Array.isArray(value)) {
-    return value
+    if (seen.has(value)) return "[CIRCULAR]";
+    seen.add(value);
+    const redacted = value
       .slice(0, opts.maxEntries)
-      .map((entry) => redactValue(entry, depth + 1, opts));
+      .map((entry) => redactValue(entry, depth + 1, opts, seen));
+    seen.delete(value);
+    return redacted;
   }
+
+  if (seen.has(value)) return "[CIRCULAR]";
+  seen.add(value);
 
   const result: Record<string, unknown> = {};
   let kept = 0;
@@ -152,8 +160,9 @@ function redactValue(
     kept += 1;
     result[key] = SENSITIVE_KEY_PATTERN.test(key)
       ? opts.marker
-      : redactValue(entry, depth + 1, opts);
+      : redactValue(entry, depth + 1, opts, seen);
   }
+  seen.delete(value);
   return result;
 }
 
@@ -172,7 +181,7 @@ export function redactSensitiveFields<T = unknown>(
     maxStringLength: options.maxStringLength ?? 4096,
     marker: options.marker ?? "[REDACTED]",
   };
-  return redactValue(value, 0, opts) as T;
+  return redactValue(value, 0, opts, new WeakSet<object>()) as T;
 }
 
 // ── Allow-list projection for exports ───────────────────────────────────────
