@@ -71,38 +71,51 @@ export async function processOne(workerId = `worker-${process.pid}`): Promise<Jo
   }
 }
 
-let workerTimer: NodeJS.Timeout | null = null;
-let stopped = false;
+export const MAX_WORKER_CONCURRENCY = 32;
 
-export function startWorker(options: { pollIntervalMs?: number; workerId?: string } = {}): { stop: () => void } {
+/** Clamp to 1..MAX_WORKER_CONCURRENCY. Missing or invalid values mean 1. */
+export function resolveConcurrency(value: unknown): number {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1) return 1;
+  return Math.min(parsed, MAX_WORKER_CONCURRENCY);
+}
+
+export function startWorker(
+  options: { pollIntervalMs?: number; workerId?: string; concurrency?: number } = {}
+): { stop: () => void } {
   const pollIntervalMs = options.pollIntervalMs ?? 2000;
   const workerId = options.workerId ?? `worker-${process.pid}-${Date.now()}`;
-  stopped = false;
+  const concurrency = resolveConcurrency(options.concurrency ?? process.env.WORKER_CONCURRENCY);
+  const timers: NodeJS.Timeout[] = [];
+  let stopped = false;
 
-  async function loop() {
+  // Each slot claims its next job only after the previous one settles, so no
+  // more than `concurrency` jobs are ever in flight. The rest stay pending in
+  // the database, where enqueue backpressure counts them.
+  async function loop(slot: number) {
     if (stopped) return;
     try {
       const job = await processOne(workerId);
       // If we processed a job, poll immediately for next; else wait
       if (job) {
-        setImmediate(loop);
+        setImmediate(loop, slot);
         return;
       }
     } catch (err) {
       console.error("[worker] loop error:", err);
     }
     if (!stopped) {
-      workerTimer = setTimeout(loop, pollIntervalMs);
+      timers[slot] = setTimeout(loop, pollIntervalMs, slot);
     }
   }
 
-  console.log(`[worker] started — pollInterval=${pollIntervalMs}ms id=${workerId} handlers=${Object.keys(HANDLERS).join(",")}`);
-  loop();
+  console.log(`[worker] started — pollInterval=${pollIntervalMs}ms concurrency=${concurrency} id=${workerId} handlers=${Object.keys(HANDLERS).join(",")}`);
+  for (let slot = 0; slot < concurrency; slot += 1) loop(slot);
 
   return {
     stop: () => {
       stopped = true;
-      if (workerTimer) clearTimeout(workerTimer);
+      timers.forEach((timer) => clearTimeout(timer));
       console.log("[worker] stopped");
     },
   };
