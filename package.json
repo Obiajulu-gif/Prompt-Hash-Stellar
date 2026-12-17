@@ -38,6 +38,12 @@
     "renew:ttl": "node scripts/renew-critical-keys.mjs",
     "seed:preview": "node server/scripts/seedPreview.mjs",
     "verify:smoke": "node scripts/smoke-verification.mjs",
+    "rollback:verify": "node scripts/deployment-rollback.mjs verify",
+    "rollback:check": "node scripts/deployment-rollback.mjs self-check",
+    "test:rollback": "node --test scripts/deployment-rollback.test.mjs",
+    "ownership:verify": "node scripts/ownership-transfer-verify.mjs verify",
+    "ownership:check": "node scripts/ownership-transfer-verify.mjs self-check",
+    "test:ownership": "node --test scripts/ownership-transfer-verify.test.mjs",
     "policy:simulate": "node --experimental-strip-types scripts/policy-simulation.mjs",
     "health:report": "corepack yarn --cwd server health:report",
     "validate:invariants": "corepack yarn --cwd server validate:invariants"
