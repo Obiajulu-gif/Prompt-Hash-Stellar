@@ -95,4 +95,19 @@ describe("privacy redaction for logs and exports", () => {
     })).not.toContain("Bearer secret");
     expect(JSON.stringify(redacted)).not.toContain("Bearer secret");
   });
+
+  it("handles cyclic exports and sensitive values inside arrays without leaking or throwing", () => {
+    const cyclic: Record<string, unknown> = {
+      walletAddress: "GPRIVATE",
+      items: [{ refreshToken: "refresh-secret", title: "safe" }],
+    };
+    cyclic.self = cyclic;
+
+    const redacted = redactSensitiveFields(cyclic);
+    expect(redacted).toMatchObject({
+      walletAddress: "[REDACTED]",
+      items: [{ refreshToken: "[REDACTED]", title: "safe" }],
+      self: "[CIRCULAR]",
+    });
+  });
 });

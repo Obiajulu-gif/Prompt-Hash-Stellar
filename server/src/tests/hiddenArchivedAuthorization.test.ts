@@ -3,6 +3,7 @@ import {
   evaluateVisibility,
   buildPublicVisibilityFilter,
   isPubliclyVisible,
+  sanitizeRelationshipNode,
 } from "../../../packages/schema/src/visibility";
 
 const OWNER = "GOWNER";
@@ -86,5 +87,25 @@ describe("hidden and archived record authorization", () => {
     evaluateVisibility(hidden, { viewerWallet: OWNER });
     evaluateVisibility(hidden, { viewerWallet: STRANGER });
     expect(JSON.stringify(hidden)).toBe(before);
+  });
+
+  it("does not expose hidden relationship titles or links to unauthorized or repeated callers", () => {
+    const strangerNode = sanitizeRelationshipNode(hidden, { viewerWallet: STRANGER });
+    const anonymousNode = sanitizeRelationshipNode(hidden);
+
+    expect(strangerNode).toMatchObject({
+      visibility: "restricted",
+      title: null,
+      link: null,
+      isRedacted: true,
+    });
+    expect(anonymousNode).toEqual(strangerNode);
+  });
+
+  it("recovers a hidden record only after an explicit owner or moderator authorization retry", () => {
+    expect(evaluateVisibility(hidden, { viewerWallet: STRANGER }).httpStatus).toBe(403);
+    expect(evaluateVisibility(hidden, { viewerWallet: STRANGER }).canAccess).toBe(false);
+    expect(evaluateVisibility(hidden, { viewerWallet: OWNER }).httpStatus).toBe(200);
+    expect(evaluateVisibility(hidden, { viewerWallet: MODERATOR, role: "moderator" }).httpStatus).toBe(200);
   });
 });
