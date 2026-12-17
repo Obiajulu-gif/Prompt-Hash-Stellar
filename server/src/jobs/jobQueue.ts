@@ -164,6 +164,7 @@ function toDto(doc: any): JobRecordDTO {
     attempts: doc.attempts,
     maxAttempts: doc.maxAttempts,
     lastError: doc.lastError,
+    correlationId: doc.correlationId ?? null,
     nextRunAt: doc.nextRunAt,
     createdAt: doc.createdAt,
     archivedAt: doc.archivedAt ?? null,
@@ -229,6 +230,7 @@ export async function enqueueJob(
     maxAttempts,
     lastError: null,
     nextRunAt,
+    correlationId: options.correlationId ?? null,
   });
 
   return toDto(doc);

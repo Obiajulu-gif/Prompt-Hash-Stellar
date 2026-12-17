@@ -36,6 +36,20 @@ export function getHandler(type: string): Handler | undefined {
   return HANDLERS[type];
 }
 
+/** Identifiers only: payloads and error text can carry wallet data. */
+function logJob(event: "job.completed" | "job.failed", job: JobRecordDTO): void {
+  console.log(
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      event,
+      correlationId: job.correlationId ?? null,
+      jobId: job.id,
+      jobType: job.type,
+      attempt: job.attempts + 1,
+    })
+  );
+}
+
 export async function processOne(workerId = `worker-${process.pid}`): Promise<JobRecordDTO | null> {
   const job = await claimNextJob(workerId);
   if (!job) return null;
@@ -48,9 +62,11 @@ export async function processOne(workerId = `worker-${process.pid}`): Promise<Jo
   try {
     await handler(job);
     await markJobCompleted(job.id);
+    logJob("job.completed", job);
     return job;
   } catch (err: any) {
     const message = err?.message ?? String(err);
+    logJob("job.failed", job);
     return markJobFailed(job.id, message);
   }
 }

@@ -42,7 +42,8 @@ jobRouter.post("/enqueue", requireAdminScope("jobs:write"), async (req, res) => 
   if (!type || !payload) return res.status(400).json({ error: "type and payload are required" });
   if (!JOB_TYPES.includes(type)) return res.status(400).json({ error: `Unknown job type: ${type}` });
   try {
-    const job = await enqueueJob(type, payload, options);
+    // Set after the spread so the body cannot override the validated request ID.
+    const job = await enqueueJob(type, payload, { ...options, correlationId: req.correlationId });
     res.status(201).json(job);
   } catch (err: any) {
     if (err instanceof QueueBackpressureError) {
