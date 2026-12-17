@@ -51,6 +51,9 @@ jobs:
       - name: Run tests
         run: npm test
 
+      - name: Run worst-case resource budget regression tests
+        run: npx vitest run src/tests/resourceBudget.test.ts src/tests/boundedBatchProcessor.test.ts
+
       - name: Run authorization matrix tests
         # To extend the matrix, add cases to server/test/authz/*.matrix.ts.
         # Each case must assert both allowed and denied paths, and that denied
