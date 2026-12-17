@@ -36,6 +36,20 @@ export function getHandler(type: string): Handler | undefined {
   return HANDLERS[type];
 }
 
+/** Identifiers only: payloads and error text can carry wallet data. */
+function logJob(event: "job.completed" | "job.failed", job: JobRecordDTO): void {
+  console.log(
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      event,
+      correlationId: job.correlationId ?? null,
+      jobId: job.id,
+      jobType: job.type,
+      attempt: job.attempts + 1,
+    })
+  );
+}
+
 export async function processOne(workerId = `worker-${process.pid}`): Promise<JobRecordDTO | null> {
   const job = await claimNextJob(workerId);
   if (!job) return null;
@@ -55,20 +69,6 @@ export async function processOne(workerId = `worker-${process.pid}`): Promise<Jo
     logJob("job.failed", job);
     return markJobFailed(job.id, message);
   }
-}
-
-/** Identifiers only: payloads and error text can carry wallet data. */
-function logJob(event: "job.completed" | "job.failed", job: JobRecordDTO): void {
-  console.log(
-    JSON.stringify({
-      timestamp: new Date().toISOString(),
-      event,
-      correlationId: job.correlationId ?? null,
-      jobId: job.id,
-      jobType: job.type,
-      attempt: job.attempts + 1,
-    })
-  );
 }
 
 let workerTimer: NodeJS.Timeout | null = null;
