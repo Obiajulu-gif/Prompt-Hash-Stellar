@@ -15,8 +15,18 @@ export interface SyntheticMonitorConfig {
   retryBaseMs?: number;
 }
 
+/** Steps exercised by the buyer unlock journey (#1039). */
+export type UnlockStepName = "browse" | "challenge" | "unlock";
+/** Steps exercised by the reviews journey (#1355). */
+export type ReviewsStepName =
+  | "browse"
+  | "reviews"
+  | "review-signature-guard"
+  | "review-invalid-signature";
+export type SyntheticStepName = UnlockStepName | ReviewsStepName;
+
 export interface SyntheticStep {
-  name: "browse" | "challenge" | "unlock";
+  name: SyntheticStepName;
   success: boolean;
   latencyMs: number;
   attempts: number;
@@ -343,6 +353,251 @@ export async function runSyntheticMonitoringSuite(
   };
 }
 
+export type SyntheticJourneyName = "unlock" | "reviews";
+
+export interface ReviewsJourneyConfig {
+  baseUrl: string;
+  promptId: string;
+  /**
+   * Any well-formed Stellar address used for the signature-enforcement probes.
+   * The monitor NEVER sends a valid review signature, so no review is ever
+   * persisted regardless of whether the address is entitled.
+   */
+  probeAddress: string;
+  timeoutMs?: number;
+  maxAttempts?: number;
+  retryBaseMs?: number;
+}
+
+export interface SyntheticReviewsResult {
+  timestamp: string;
+  success: boolean;
+  journey: "reviews";
+  totalDurationMs: number;
+  steps: SyntheticStep[];
+  failedStep?: SyntheticStep["name"];
+  /** Correlation ID for tracing this run across logs and alerting pipelines (#917). */
+  correlationId: string;
+}
+
+/** Deterministic, budget-safe review text used only for rejection probes. */
+const REVIEW_PROBE_TEXT = "synthetic monitor probe: signature enforcement check";
+
+/**
+ * Reviews journey (#1355): the post-purchase trust path. It verifies that a
+ * listed prompt is discoverable, that public reviews are readable, and that the
+ * review write path enforces wallet-signature authorization. Both write probes
+ * deliberately send an absent or forged signature, so the journey is strictly
+ * non-mutating: a rejected request never persists a review.
+ */
+export async function runReviewsJourney(
+  config: ReviewsJourneyConfig,
+  dependencies: SyntheticMonitorDependencies = { fetch: globalThis.fetch },
+): Promise<SyntheticReviewsResult> {
+  const now = dependencies.now ?? Date.now;
+  const sleep = dependencies.sleep ?? defaultSleep;
+  const timeoutMs = Math.max(1, config.timeoutMs ?? 8_000);
+  const maxAttempts = Math.max(1, Math.min(5, config.maxAttempts ?? 3));
+  const retryBaseMs = Math.max(0, config.retryBaseMs ?? 250);
+  const baseUrl = config.baseUrl.replace(/\/$/, "");
+  const startedAt = now();
+  const correlationId = `synth_reviews_${startedAt}_${Math.random().toString(36).slice(2, 10)}`;
+  const steps: SyntheticStep[] = [];
+  const stepOptions = { maxAttempts, retryBaseMs, sleep, now };
+  const jsonHeaders = { "Content-Type": "application/json", Accept: "application/json" };
+
+  const browse = await runStep(
+    "browse",
+    async () => {
+      const response = await requestJson(
+        dependencies.fetch,
+        `${baseUrl}/api/prompts/index?onChainId=${encodeURIComponent(config.promptId)}`,
+        { method: "GET", headers: { Accept: "application/json" } },
+        timeoutMs,
+      );
+      const found = Array.isArray(response.body) && response.body.length === 1;
+      if (!response.ok || !found) {
+        throw new JourneyFailure(
+          found ? "browse_failed" : "synthetic_prompt_missing",
+          response.status,
+          safeCode(response.body),
+        );
+      }
+      return { status: response.status };
+    },
+    stepOptions,
+  );
+  steps.push(browse);
+
+  if (browse.success) {
+    // Normal path: the public review feed must be readable.
+    const reviews = await runStep(
+      "reviews",
+      async () => {
+        const response = await requestJson(
+          dependencies.fetch,
+          `${baseUrl}/api/reviews/list?promptId=${encodeURIComponent(config.promptId)}&limit=1`,
+          { method: "GET", headers: { Accept: "application/json" } },
+          timeoutMs,
+        );
+        const body = response.body as { reviews?: unknown } | null;
+        if (!response.ok || !Array.isArray(body?.reviews)) {
+          throw new JourneyFailure(
+            "reviews_failed",
+            response.status,
+            safeCode(response.body),
+          );
+        }
+        return { status: response.status };
+      },
+      stepOptions,
+    );
+    steps.push(reviews);
+  }
+
+  if (steps.every((step) => step.success)) {
+    // Authorization path: an unsigned review write must be rejected.
+    const guard = await runStep(
+      "review-signature-guard",
+      async () => {
+        const response = await requestJson(
+          dependencies.fetch,
+          `${baseUrl}/api/reviews/submit`,
+          {
+            method: "POST",
+            headers: jsonHeaders,
+            body: JSON.stringify({
+              promptId: config.promptId,
+              userAddress: config.probeAddress,
+              rating: 5,
+              text: REVIEW_PROBE_TEXT,
+            }),
+          },
+          timeoutMs,
+        );
+        const code = safeCode(response.body);
+        if (response.status !== 401 || code !== "SIGNATURE_REQUIRED") {
+          throw new JourneyFailure(
+            "review_signature_guard_failed",
+            response.status,
+            code,
+          );
+        }
+        return { status: response.status, code };
+      },
+      stepOptions,
+    );
+    steps.push(guard);
+  }
+
+  if (steps.every((step) => step.success)) {
+    // Authorization path: a forged signature must be rejected before any write.
+    const forged = await runStep(
+      "review-invalid-signature",
+      async () => {
+        const response = await requestJson(
+          dependencies.fetch,
+          `${baseUrl}/api/reviews/submit`,
+          {
+            method: "POST",
+            headers: jsonHeaders,
+            body: JSON.stringify({
+              promptId: config.promptId,
+              userAddress: config.probeAddress,
+              rating: 5,
+              text: REVIEW_PROBE_TEXT,
+              signature: "synthetic-invalid-signature",
+            }),
+          },
+          timeoutMs,
+        );
+        const code = safeCode(response.body);
+        if (response.status !== 401 || code !== "INVALID_REVIEW_SIGNATURE") {
+          throw new JourneyFailure(
+            "review_signature_verification_failed",
+            response.status,
+            code,
+          );
+        }
+        return { status: response.status, code };
+      },
+      stepOptions,
+    );
+    steps.push(forged);
+  }
+
+  const failed = steps.find((step) => !step.success);
+  return {
+    timestamp: new Date().toISOString(),
+    success: !failed && steps.length === 4,
+    journey: "reviews",
+    totalDurationMs: now() - startedAt,
+    steps,
+    correlationId,
+    ...(failed ? { failedStep: failed.name } : {}),
+  };
+}
+
+export interface CriticalJourneySuiteConfig extends ReviewsJourneyConfig {
+  /** Wallet used by the unlock journey. Defaults to the review probe address. */
+  buyerAddress?: string;
+  /** Unlock-journey mode; defaults to the safe authorization probe. */
+  mode?: SyntheticMode;
+}
+
+export interface CriticalJourneySuiteResult {
+  timestamp: string;
+  success: boolean;
+  totalDurationMs: number;
+  unlock: SyntheticJourneyResult;
+  reviews: SyntheticReviewsResult;
+  failedJourneys: SyntheticJourneyName[];
+}
+
+/**
+ * Runs every critical journey and reports each independently so one failing
+ * journey never suppresses the diagnostic for the other.
+ */
+export async function runCriticalJourneySuite(
+  config: CriticalJourneySuiteConfig,
+  dependencies: SyntheticMonitorDependencies = { fetch: globalThis.fetch },
+): Promise<CriticalJourneySuiteResult> {
+  const now = dependencies.now ?? Date.now;
+  const startedAt = now();
+  const shared = {
+    baseUrl: config.baseUrl,
+    promptId: config.promptId,
+    timeoutMs: config.timeoutMs,
+    maxAttempts: config.maxAttempts,
+    retryBaseMs: config.retryBaseMs,
+  };
+
+  const [unlock, reviews] = await Promise.all([
+    runSyntheticJourney(
+      {
+        ...shared,
+        buyerAddress: config.buyerAddress ?? config.probeAddress,
+        mode: config.mode ?? "authorization-probe",
+      },
+      dependencies,
+    ),
+    runReviewsJourney({ ...shared, probeAddress: config.probeAddress }, dependencies),
+  ]);
+
+  const failedJourneys: SyntheticJourneyName[] = [];
+  if (!unlock.success) failedJourneys.push("unlock");
+  if (!reviews.success) failedJourneys.push("reviews");
+
+  return {
+    timestamp: new Date().toISOString(),
+    success: failedJourneys.length === 0,
+    totalDurationMs: now() - startedAt,
+    unlock,
+    reviews,
+    failedJourneys,
+  };
+}
+
 export function startPeriodicMonitoring(
   config: SyntheticMonitorConfig,
   dependencies?: SyntheticMonitorDependencies,
@@ -380,4 +635,10 @@ export function startPeriodicMonitoring(
   }, intervalMs);
 }
 
-export const journeyMonitor = { runSyntheticJourney, startPeriodicMonitoring };
+export const journeyMonitor = {
+  runSyntheticJourney,
+  runSyntheticMonitoringSuite,
+  runReviewsJourney,
+  runCriticalJourneySuite,
+  startPeriodicMonitoring,
+};
