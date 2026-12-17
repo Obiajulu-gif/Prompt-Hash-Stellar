@@ -1,4 +1,5 @@
 import express from "express";
+import type { AdminRequest } from "../middleware/adminAuth";
 import {
   QueueBackpressureError,
   enqueueJob,
@@ -7,7 +8,9 @@ import {
   getQueuePressure,
   listJobs,
   maxPendingForType,
+  requestJobCancellation,
   requeueDeadLetter,
+  resolveJobCancellation,
 } from "../jobs/jobQueue";
 import { requireAdminScope } from "../middleware/adminAuth";
 import type { JobType } from "../jobs/types";
@@ -20,6 +23,8 @@ import type { JobType } from "../jobs/types";
  * GET  /api/jobs/pressure — pending+processing depth per type (#1009)
  * GET  /api/jobs/dead-letter — list DLQ
  * POST /api/jobs/:id/requeue — requeue a dead-letter job
+ * POST /api/jobs/:id/cancel — cancel pending work or request cooperative worker cancellation
+ * POST /api/jobs/:id/cancel/resolve — record operator-verified cancellation cleanup
  *
  * Enqueue returns 429 + Retry-After when a type is at its admission ceiling.
  */
@@ -95,5 +100,48 @@ jobRouter.post("/:id/requeue", requireAdminScope("jobs:write"), async (req, res)
     res.json(job);
   } catch (err: any) {
     res.status(400).json({ error: err.message });
+  }
+});
+
+jobRouter.post("/:id/cancel", requireAdminScope("jobs:write"), async (req, res) => {
+  const reason = typeof req.body?.reason === "string" ? req.body.reason : "";
+  if (!reason.trim()) return res.status(400).json({ error: "A cancellation reason is required" });
+  try {
+    const result = await requestJobCancellation(
+      String(req.params.id),
+      String((req as AdminRequest).admin?.sub ?? ""),
+      reason,
+    );
+    res.json(result);
+  } catch (err: any) {
+    const message = err instanceof Error ? err.message : String(err);
+    const status = message.endsWith("not found") ? 404 : 409;
+    res.status(status).json({ error: message });
+  }
+});
+
+jobRouter.post("/:id/cancel/resolve", requireAdminScope("jobs:write"), async (req, res) => {
+  const reason = typeof req.body?.reason === "string" ? req.body.reason : "";
+  if (
+    req.body?.confirmCleanup !== true ||
+    req.body?.confirmWorkerStopped !== true ||
+    !reason.trim()
+  ) {
+    return res.status(400).json({
+      error:
+        "confirmCleanup=true, confirmWorkerStopped=true, and a cancellation resolution reason are required",
+    });
+  }
+  try {
+    const job = await resolveJobCancellation(
+      String(req.params.id),
+      String((req as AdminRequest).admin?.sub ?? ""),
+      reason,
+    );
+    res.json(job);
+  } catch (err: any) {
+    const message = err instanceof Error ? err.message : String(err);
+    const status = message.endsWith("not found") ? 404 : 409;
+    res.status(status).json({ error: message });
   }
 });

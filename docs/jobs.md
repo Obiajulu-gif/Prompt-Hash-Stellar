@@ -7,7 +7,7 @@ A durable background job system with retry, exponential backoff, and dead-letter
 - **Abstraction:** `server/src/jobs/jobQueue.ts` — `enqueueJob`, `claimNextJob`, `markJobCompleted`/`markJobFailed`, `computeBackoffDelayMs`, idempotency via `dedupeKey`, dead-letter via `dead_letter` status.
 - **Persistence:** `JobRecord` Mongo collection (`server/src/models/JobRecord.ts`). Payloads are small and versioned (`payload.version`), max 4KB.
 - **Worker:** `server/src/jobs/worker.ts` — `startWorker({ pollIntervalMs })` and `processOne(workerId)` for deterministic testing. Handlers in `server/src/jobs/handlers/*`.
-- **Observability:** `GET /api/jobs`, `GET /api/jobs/dead-letter`, `GET /api/jobs/:id`, `POST /api/jobs/:id/requeue` (admin).
+- **Observability and control:** `GET /api/jobs`, `GET /api/jobs/dead-letter`, `GET /api/jobs/:id`, `POST /api/jobs/:id/requeue`, and `POST /api/jobs/:id/cancel` (admin).
 
 ## Job types
 
@@ -27,9 +27,49 @@ A durable background job system with retry, exponential backoff, and dead-letter
 - After `maxAttempts`, status becomes `dead_letter` instead of silently disappearing. Operators inspect via `GET /api/jobs/dead-letter` and requeue with `POST /api/jobs/:id/requeue`.
 - All failures are observable via `lastError`, `attempts`, `nextRunAt`, and the `GET /api/jobs` listing.
 
+## Cancellation and cleanup
+
+`POST /api/jobs/:id/cancel` requires the `jobs:write` scope and a non-empty
+`reason`. Cancelling a pending job marks it `cancelled` immediately, so no
+worker can claim it. For a processing job, the queue persists
+`cancellation_requested`, the local worker is signalled immediately, and
+workers on other processes observe the request through the job record.
+Cancellation requests are idempotent while cleanup is underway; completed,
+failed, and dead-letter jobs cannot be cancelled.
+
+Handlers receive an `AbortSignal` and may register temporary-resource cleanup
+with `context.onCancel(cleanup)`. Handlers must cooperate with the signal at
+safe boundaries and register cleanup immediately after acquiring temporary
+resources. The worker runs registered cleanup in reverse registration order
+before marking the job `cancelled`. If cleanup fails, the job is marked
+`failed` with the cleanup error and is **not** reported as cancelled; operators
+must resolve the resource state before requeueing or otherwise recovering it.
+Cancellation is not a rollback for an external transaction: use the durable
+side-effect checkpoint and reconciliation flow for remote effects.
+
+If a worker process exits during cancellation, the durable
+`cancellation_requested` record remains visible and is not automatically
+replayed, because blindly restarting a partially completed handler could
+repeat side effects. An operator must inspect the job and its external
+resources, complete or retry cleanup safely, then call
+`POST /api/jobs/:id/cancel/resolve` with `confirmCleanup: true`,
+`confirmWorkerStopped: true`, and a reason.
+This operation is restricted to an unresolved cancellation or a failed cleanup;
+it cannot mark unrelated failed work as cancelled. Existing payloads and jobs
+remain compatible; the added states and metadata are only used by cancellation
+requests.
+
+Terminal cancelled export jobs follow the existing 30-day archive-and-scrub
+policy. Cancellation reasons and operator identifiers are removed when the
+export record is archived; its terminal status and timestamps remain available
+for queue observability.
+
 ## Idempotency
 
-- Every enqueue computes `dedupeKey = type:sha(payload)` by default. If a `pending`/`processing` job with the same key was created within `dedupeWindowMs` (default 60s), the existing job is returned instead of duplicating.
+- Every enqueue computes `dedupeKey = type:sha(payload)` by default. If a
+  `pending`/`processing`/`cancellation_requested` job with the same key was
+  created within `dedupeWindowMs` (default 60s), the existing job is returned
+  instead of duplicating.
 - Handlers themselves are idempotent: `settlement_poll` no-ops if Purchase already `purchased` with `txHash`; `entitlement_repair` no-ops if no Entitlement doc; `analytics_aggregate` recomputes from source; `stale_dispute_cleanup` only touches stale `disputed` rows.
 - `retention_cleanup` rechecks each record's status, age, archive marker, and hold before archiving. It scrubs retained operational payloads instead of deleting the records. Audit, blockchain, purchase, and financial records are never selected.
 

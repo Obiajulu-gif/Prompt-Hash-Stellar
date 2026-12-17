@@ -15,7 +15,7 @@ The Operational Health Framework aggregates actionable diagnostics into a unifie
 | Health Category | Source Models / Services | Severity Trigger | Action Required |
 |---|---|---|---|
 | **Unresolved Exceptions** | `InboundWebhookEvent`, `QuarantinedEvent`, `JobRecord` (DLQ) | Failed webhooks, dead-letter jobs | Inspect failure message, check external endpoint/signature, trigger requeue |
-| **Stale Background Jobs** | `JobRecord` | Jobs in `processing` or `pending` &gt; 15 minutes | Check worker health, inspect `lastError`, trigger restart or retry |
+| **Stale Background Jobs** | `JobRecord` | Jobs in `processing`, `cancellation_requested`, or `pending` &gt; 15 minutes | Check worker health, inspect `lastError`, complete cancellation cleanup or retry |
 | **Reconciliation Drift** | `LedgerEntry`, `PayoutStatement`, `IndexerState` | Unsettled payout entries missing `stellarTxRef`, indexer lag &gt; 10 ledgers | Verify Soroban contract balance, trigger ledger sync / payout run |
 | **Active Incidents** | `Report`, `SupportCase`, `QuarantinedEvent` | Open user reports, policy violations, security alerts | Review evidence, take moderation or dispute resolution action |
 

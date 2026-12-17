@@ -221,7 +221,7 @@ export class OperationalHealthService {
         // Stale in-flight jobs
         const staleCutoff = new Date(now.getTime() - STALE_JOB_THRESHOLD_MS);
         const inFlightStale = await JobRecord.find({
-          status: { $in: ["processing", "pending"] },
+          status: { $in: ["processing", "pending", "cancellation_requested"] },
           updatedAt: { $lt: staleCutoff },
         })
           .sort({ updatedAt: 1 })

@@ -79,6 +79,13 @@ describe("retention policy selection", () => {
     expect(
       isRetentionEligible(
         "exports",
+        { status: "cancelled", updatedAt: daysAgo(31) },
+        NOW,
+      ),
+    ).toBe(true);
+    expect(
+      isRetentionEligible(
+        "exports",
         { status: "processing", completedAt: daysAgo(90) },
         NOW,
       ),

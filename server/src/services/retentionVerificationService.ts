@@ -623,7 +623,7 @@ export function defaultRetentionVerificationDeps(): RetentionVerificationDeps {
           const heldGuard = heldIds.length > 0 ? { _id: { $nin: heldIds } } : {};
           return JobRecord.countDocuments({
             type: "export_csv",
-            status: { $in: ["completed", "failed", "dead_letter"] },
+            status: { $in: ["completed", "failed", "dead_letter", "cancelled"] },
             $or: [{ completedAt: { $lt: cutoff } }, { completedAt: null, updatedAt: { $lt: cutoff } }],
             retentionHold: { $ne: true },
             archivedAt: null,
