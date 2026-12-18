@@ -3,14 +3,21 @@ import { AdminRequest, requireAdminScope } from "../middleware/adminAuth";
 import {
   abuseActivityLedger,
   abuseReviewQueue,
+  buildRiskExplanation,
+  explainOperation,
+  HIGH_IMPACT_OPERATIONS,
+  HighImpactOperation,
+  OPERATION_IMPACT_WEIGHT,
   ReviewStatus,
 } from "../services/abuseRiskScoring";
 import { recordAuditEvent } from "../services/auditTrail";
 
 /**
- * Admin review surface for risk-scored abuse detection.
+ * Admin review & explainability surface for risk-scored abuse detection.
  *
  * GET  /api/admin/abuse-risk/reviews?status=pending
+ * GET  /api/admin/abuse-risk/reviews/:id               — inspect a review item + structured explanation
+ * POST /api/admin/abuse-risk/explain                   — dry-run explainable risk scoring (no side effects)
  * POST /api/admin/abuse-risk/reviews/:id/resolve { decision: "approved"|"rejected", note? }
  * POST /api/admin/abuse-risk/subjects/reset { wallet }   — clear a false positive's counters
  */
@@ -28,6 +35,66 @@ abuseRiskRouter.get(
       return;
     }
     res.json({ items: abuseReviewQueue.list(status as ReviewStatus | undefined) });
+  },
+);
+
+abuseRiskRouter.get(
+  "/reviews/:id",
+  requireAdminScope("abuse-risk:read"),
+  (req: AdminRequest, res: Response) => {
+    const item = abuseReviewQueue.get(String(req.params.id));
+    if (!item) {
+      res.status(404).json({ error: "No review found with that id." });
+      return;
+    }
+    const rawScore = item.signals.reduce((sum, s) => sum + s.points, 0);
+    const explanation = buildRiskExplanation({
+      operation: item.operation,
+      score: item.score,
+      rawScore,
+      trustCredit: 0,
+      impactWeight: OPERATION_IMPACT_WEIGHT[item.operation],
+      decision: item.decision,
+      signals: item.signals,
+      summary: `Review ${item.id} (${item.status}); decision ${item.decision}; score ${item.score}/100.`,
+    });
+    res.json({ item, explanation });
+  },
+);
+
+abuseRiskRouter.post(
+  "/explain",
+  requireAdminScope("abuse-risk:read"),
+  (req: AdminRequest, res: Response) => {
+    const operation = req.body?.operation;
+    const wallet = typeof req.body?.wallet === "string" ? req.body.wallet.trim() : "";
+    if (!HIGH_IMPACT_OPERATIONS.includes(operation as HighImpactOperation)) {
+      res.status(400).json({
+        error: `operation must be one of: ${HIGH_IMPACT_OPERATIONS.join(", ")}`,
+      });
+      return;
+    }
+    if (!wallet) {
+      res.status(400).json({ error: "wallet is required" });
+      return;
+    }
+    const amount =
+      req.body?.amount === undefined ? undefined : Number(req.body.amount);
+    if (amount !== undefined && (!Number.isFinite(amount) || amount < 0)) {
+      res.status(400).json({ error: "amount must be a non-negative finite number" });
+      return;
+    }
+    const outcome = explainOperation({
+      operation: operation as HighImpactOperation,
+      wallet,
+      target: typeof req.body?.target === "string" ? req.body.target : undefined,
+      counterparty:
+        typeof req.body?.counterparty === "string" ? req.body.counterparty : undefined,
+      amount,
+      ip: typeof req.body?.ip === "string" ? req.body.ip : undefined,
+      now: Date.now(),
+    });
+    res.json(outcome);
   },
 );
 

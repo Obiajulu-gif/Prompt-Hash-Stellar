@@ -2,6 +2,7 @@ import { Entitlement, IEntitlement, EntitlementStatus } from "../models/Entitlem
 import Purchase from "../models/Purchase";
 import { recordAuditEvent } from "./auditTrail";
 import { DomainInvariantsService } from "./domainInvariants";
+import { invalidatePermissionCaches } from "./permissionCacheInvalidation";
 
 export interface EntitlementCheckResult {
   hasAccess: boolean;
@@ -118,7 +119,7 @@ export async function grantEntitlement(
     }),
   );
 
-  return await Entitlement.findOneAndUpdate(
+  const entitlement = await Entitlement.findOneAndUpdate(
     { userAddress: normalizedAddress, promptId: String(promptId) },
     {
       status: "active",
@@ -128,6 +129,17 @@ export async function grantEntitlement(
     },
     { upsert: true, new: true, setDefaultsOnInsert: true },
   );
+
+  await invalidatePermissionCaches({
+    changeType: "entitlement_granted",
+    subject: normalizedAddress,
+    resource: String(promptId),
+    actor: "entitlement_service",
+    callerType: "system",
+    reason: `entitlement_granted:${sourceRef}`,
+  }).catch(() => undefined);
+
+  return entitlement;
 }
 
 /**
@@ -149,7 +161,7 @@ export async function revokeEntitlement(
     }),
   );
 
-  return await Entitlement.findOneAndUpdate(
+  const entitlement = await Entitlement.findOneAndUpdate(
     { userAddress: normalizedAddress, promptId: String(promptId) },
     {
       status,
@@ -158,6 +170,17 @@ export async function revokeEntitlement(
     },
     { upsert: true, new: true, setDefaultsOnInsert: true },
   );
+
+  await invalidatePermissionCaches({
+    changeType: "entitlement_revoked",
+    subject: normalizedAddress,
+    resource: String(promptId),
+    actor: "entitlement_service",
+    callerType: "system",
+    reason,
+  }).catch(() => undefined);
+
+  return entitlement;
 }
 
 /**

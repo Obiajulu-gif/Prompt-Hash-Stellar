@@ -119,7 +119,8 @@ operationRecoveryRouter.post(
       });
     }
 
-    const maintainerId = (req as any).adminToken?.sub || "maintainer";
+    const maintainerId =
+      (req as any).admin?.sub || (req as any).adminToken?.sub || "maintainer";
 
     try {
       const checkpoint = await OperationRecoveryService.maintainerResolve(
