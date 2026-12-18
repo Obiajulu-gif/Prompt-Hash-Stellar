@@ -28,6 +28,8 @@ const jobRecordSchema = new mongoose.Schema(
     // Request that enqueued the job; kept across retries for log correlation.
     correlationId: { type: String, default: null },
     attempts: { type: Number, default: 0 },
+    // Dependency-outage deferrals; these do not spend attempts (#1329).
+    outageDeferrals: { type: Number, default: 0 },
     maxAttempts: { type: Number, default: 5 },
     lastError: { type: String, default: null },
     nextRunAt: { type: Date, default: () => new Date(), index: true },
