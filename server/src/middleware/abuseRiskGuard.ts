@@ -24,6 +24,7 @@
 import { NextFunction, Request, Response } from "express";
 import {
   abuseActivityLedger,
+  buildRiskExplanation,
   EvaluationOutcome,
   evaluateOperation,
   HighImpactOperation,
@@ -194,6 +195,7 @@ export function abuseRiskGuard(options: AbuseRiskGuardOptions) {
           riskScore: assessment.score,
           summary: assessment.summary,
           reasons: explainReasons(assessment),
+          explanation: buildRiskExplanation(assessment),
           attemptsRemaining: evaluation.attemptsRemaining,
           ...(evaluation.allowed || evaluation.lockedUntil === undefined
             ? {}
@@ -210,6 +212,7 @@ export function abuseRiskGuard(options: AbuseRiskGuardOptions) {
           riskScore: assessment.score,
           summary: assessment.summary,
           reasons: explainReasons(assessment),
+          explanation: buildRiskExplanation(assessment),
           remedy:
             "An admin must resolve the review (GET /api/admin/abuse-risk/reviews); retry with the same Idempotency-Key after approval.",
         });
@@ -222,6 +225,7 @@ export function abuseRiskGuard(options: AbuseRiskGuardOptions) {
           riskScore: assessment.score,
           summary: assessment.summary,
           reasons: explainReasons(assessment),
+          explanation: buildRiskExplanation(assessment),
           remedy:
             "This operation was rejected on corroborated risk evidence. An admin can reset the subject's counters (POST /api/admin/abuse-risk/subjects/reset) if this is a false positive.",
         });

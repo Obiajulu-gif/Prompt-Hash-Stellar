@@ -86,9 +86,24 @@ export class BatchCircuitBreakerError extends Error {
   }
 }
 
-const MIN_BATCH_SIZE = 1;
-const MAX_BATCH_SIZE = 500;
-const DEFAULT_BATCH_SIZE = 50;
+export const BATCH_PROCESSOR_MIN_BATCH_SIZE = 1;
+export const BATCH_PROCESSOR_MAX_BATCH_SIZE = 500;
+export const BATCH_PROCESSOR_DEFAULT_BATCH_SIZE = 50;
+export const BATCH_PROCESSOR_MAX_CONCURRENCY = 10;
+export const BATCH_PROCESSOR_DEFAULT_CONCURRENCY = 1;
+
+function clampFiniteInteger(value: number | undefined, fallback: number, min: number, max: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.min(Math.max(Math.floor(value), min), max);
+}
+
+export class BatchResourceBudgetError extends Error {
+  readonly code = "batch_resource_budget_exceeded";
+  constructor(message: string) {
+    super(message);
+    this.name = "BatchResourceBudgetError";
+  }
+}
 
 /**
  * Executes a bounded batch run over a potentially massive dataset.
@@ -110,13 +125,20 @@ export async function executeBoundedBatch<T, C>(
     }
   }
 
-  const batchSize = Math.min(
-    Math.max(options.batchSize ?? DEFAULT_BATCH_SIZE, MIN_BATCH_SIZE),
-    MAX_BATCH_SIZE,
+  const batchSize = clampFiniteInteger(
+    options.batchSize,
+    BATCH_PROCESSOR_DEFAULT_BATCH_SIZE,
+    BATCH_PROCESSOR_MIN_BATCH_SIZE,
+    BATCH_PROCESSOR_MAX_BATCH_SIZE,
   );
-  const concurrency = Math.min(Math.max(options.concurrency ?? 1, 1), 10);
+  const concurrency = clampFiniteInteger(
+    options.concurrency,
+    BATCH_PROCESSOR_DEFAULT_CONCURRENCY,
+    1,
+    BATCH_PROCESSOR_MAX_CONCURRENCY,
+  );
   const continueOnError = options.continueOnError ?? true;
-  const maxConsecutiveErrors = options.maxConsecutiveErrors ?? 10;
+  const maxConsecutiveErrors = clampFiniteInteger(options.maxConsecutiveErrors, 10, 1, 1_000_000);
   const delayMs = Math.max(options.delayBetweenBatchesMs ?? 0, 0);
 
   let currentCursor: C | null = resumeCheckpoint?.cursor ?? null;
@@ -129,9 +151,24 @@ export async function executeBoundedBatch<T, C>(
 
   while (!signal?.aborted) {
     // 2. Bounded Page Fetch: Space Complexity O(B)
-    const page = await options.fetchPage(currentCursor, batchSize);
-    if (!page.items || page.items.length === 0) {
+    const pageCursor = currentCursor;
+    const page = await options.fetchPage(pageCursor, batchSize);
+    if (!page || !Array.isArray(page.items)) {
+      throw new BatchResourceBudgetError("fetchPage must return an items array");
+    }
+    if (page.items.length > batchSize) {
+      throw new BatchResourceBudgetError(
+        `fetchPage returned ${page.items.length} items; configured page budget is ${batchSize}`,
+      );
+    }
+    if (page.items.length === 0) {
+      if (page.hasMore) {
+        throw new BatchResourceBudgetError("fetchPage reported more data without returning items");
+      }
       break;
+    }
+    if (page.hasMore && (page.nextCursor === null || Object.is(page.nextCursor, pageCursor))) {
+      throw new BatchResourceBudgetError("fetchPage did not advance its cursor");
     }
 
     // 3. Process Chunk with Bounded Concurrency
@@ -192,22 +229,27 @@ export async function executeBoundedBatch<T, C>(
       }
     }
 
-    currentCursor = page.nextCursor;
+    // Advance only after the entire page has been processed. If a page is
+    // interrupted or trips the circuit breaker, checkpoint its starting
+    // cursor so a retry replays the partial page instead of skipping records.
+    const pageCompleted = status === "completed" && !signal?.aborted;
+    if (pageCompleted) currentCursor = page.nextCursor;
 
-    // 4. Checkpoint at Clean Batch Boundary
+    // 4. Checkpoint at a clean page boundary. Partial pages are deliberately
+    // replayable; processItem should therefore be idempotent by item identity.
     if (options.saveCheckpoint) {
       await options.saveCheckpoint({
         jobName: options.jobName,
-        cursor: currentCursor,
+        cursor: pageCompleted ? page.nextCursor : pageCursor,
         processedCount: totalProcessed,
         successCount: totalSucceeded,
         failureCount: totalFailed,
         updatedAt: new Date().toISOString(),
-        isComplete: !page.hasMore || status === "completed",
+        isComplete: pageCompleted && !page.hasMore,
       });
     }
 
-    if (status !== "completed" || !page.hasMore || currentCursor === null) {
+    if (!pageCompleted || !page.hasMore || currentCursor === null) {
       break;
     }
 

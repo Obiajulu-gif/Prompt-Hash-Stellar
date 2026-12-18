@@ -96,14 +96,18 @@ build when evidence is missing**, not only when a job failed:
 
 A required job that was `skipped` or `cancelled` counts as missing evidence. If the `detect-high-risk` job itself fails, the gate fails closed.
 
-**Waivers.** An item may be waived only through the Exception block: a
-non-empty `Incident ticket:` plus the gate key in `Skipped items:`
-(e.g. `Skipped items: smoke, rollback-rehearsal`). Job results cannot be
-waived. Waived keys are printed in the job log for auditability.
+**Waivers & Authorization.** An item may be waived only through the Exception block: a
+non-placeholder `Incident ticket:` (values like `TBD`, `N/A`, or `none` are rejected) plus valid gate keys in `Skipped items:`
+(e.g. `Skipped items: smoke, rollback-rehearsal`; unknown keys fail the gate). Job results cannot be
+waived. When authorization context is provided (`GATE_ACTOR`, `GATE_APPROVERS`, `GATE_ADMIN_SCOPE`), self-approvals are excluded, contract/payout changes require 2 independent approvals (1 for other high-risk changes), and waivers require admin scope or independent maintainer approval. Waived keys are printed in the job log for auditability.
+
+**Retryable vs. blocking failures.** Cancelled or timed-out CI jobs are classified as `retryable` (`classifyGateFailures`), while missing evidence, invalid waiver keys, failed path detection, and authorization errors are `blocking`. Transient gate-fetch errors retry up to 2 times via `evaluateReleaseGateWithRetry` and fail closed if exhausted.
 
 **Run locally:**
 
 ```bash
+node scripts/release-readiness-gate.mjs --self-test
+node scripts/release-readiness.mjs --self-test
 PR_BODY="$(cat pr-body.md)" HIGH_RISK=true HAS_MIGRATION=true CHECKLIST_RESULT=success MIGRATION_RESULT=success node scripts/release-readiness-gate.mjs
 ```
 

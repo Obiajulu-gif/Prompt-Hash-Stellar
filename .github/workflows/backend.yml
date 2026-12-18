@@ -51,6 +51,9 @@ jobs:
       - name: Run tests
         run: npm test
 
+      - name: Run worst-case resource budget regression tests
+        run: npx vitest run src/tests/resourceBudget.test.ts src/tests/boundedBatchProcessor.test.ts
+
       - name: Run authorization matrix tests
         # To extend the matrix, add cases to server/test/authz/*.matrix.ts.
         # Each case must assert both allowed and denied paths, and that denied
@@ -64,6 +67,16 @@ jobs:
           name: authz-matrix-report
           path: server/test-results/authz-matrix.json
           if-no-files-found: warn
+
+      - name: Run synthetic journey regression tests
+        run: npx vitest run src/tests/syntheticJourneyMonitor.test.ts
+
+      - name: Run rollback smoke, dispute evidence and rare-failure fixture tests
+        # #1400 #1402 #1403: migrations up/down/up on in-memory MongoDB, dispute
+        # evidence retries, and drift between seed fixtures and generators.
+        run: |
+          npx vitest run src/tests/releaseRollbackSmoke.test.ts src/tests/migrations.test.ts src/tests/ownershipDisputeEvidence.test.ts src/tests/rareFailureSeedFixtures.test.ts
+          npm run seed:rare-failures -- --check
 
       - name: Build backend
         run: npm run build

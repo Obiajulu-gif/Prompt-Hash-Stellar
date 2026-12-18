@@ -5,6 +5,7 @@ import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
 import { useWallet } from "@/hooks/useWallet";
 import { browserStellarConfig } from "@/lib/stellar/browserConfig";
 import { createFocusTrap, setFocusOn } from "@/lib/accessibility/formHelpers";
+import { useAsyncFormRecovery } from "@/hooks/useAsyncFormRecovery";
 
 export function Dialog({
   children,
@@ -125,6 +126,8 @@ export function DisputeModal({ isOpen, onClose, promptId, buyerWallet }: Dispute
     },
   });
 
+  const { errorRef, errorKind } = useAsyncFormRecovery(mutation.error);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     mutation.mutate();
@@ -191,12 +194,19 @@ export function DisputeModal({ isOpen, onClose, promptId, buyerWallet }: Dispute
             {mutation.isError && (
               <div
                 id={REASON_ERROR_ID}
+                ref={errorRef}
+                tabIndex={-1}
                 role="alert"
                 aria-live="assertive"
                 aria-atomic="true"
-                className="rounded-xl border border-red-500/20 bg-red-500/5 p-3 text-sm text-red-400"
+                className="rounded-xl border border-red-500/20 bg-red-500/5 p-3 text-sm text-red-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
               >
-                {mutation.error.message}
+                <p>{mutation.error.message}</p>
+                <p className="mt-1 text-red-300/80">
+                  {errorKind === "authorization"
+                    ? "Your wallet is not authorized for this action. Reconnect your wallet, then submit again."
+                    : "Your note was kept. You can try again."}
+                </p>
               </div>
             )}
 
@@ -221,6 +231,8 @@ export function DisputeModal({ isOpen, onClose, promptId, buyerWallet }: Dispute
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
                     <span>Opening dispute…</span>
                   </>
+                ) : errorKind === "retryable" ? (
+                  "Try again"
                 ) : (
                   "Open Dispute"
                 )}

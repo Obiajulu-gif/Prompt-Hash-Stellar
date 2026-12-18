@@ -164,9 +164,11 @@ function toDto(doc: any): JobRecordDTO {
     attempts: doc.attempts,
     maxAttempts: doc.maxAttempts,
     lastError: doc.lastError,
+    correlationId: doc.correlationId ?? null,
     nextRunAt: doc.nextRunAt,
     createdAt: doc.createdAt,
     archivedAt: doc.archivedAt ?? null,
+    outageDeferrals: doc.outageDeferrals ?? 0,
   };
 }
 
@@ -229,6 +231,7 @@ export async function enqueueJob(
     maxAttempts,
     lastError: null,
     nextRunAt,
+    correlationId: options.correlationId ?? null,
   });
 
   return toDto(doc);
@@ -265,86 +268,249 @@ export async function claimNextJob(workerId: string): Promise<JobRecordDTO | nul
     {
       $set: { status: "processing", lockedAt: now, lockedBy: workerId },
     },
-    { sort: { nextRunAt: 1, createdAt: 1 }, new: true }
+    { sort: { nextRunAt: 1, createdAt: 1 }, returnDocument: "after" }
   );
   return doc ? toDto(doc) : null;
 }
 
-export async function markJobCompleted(id: string): Promise<void> {
-  await JobRecord.findByIdAndUpdate(id, {
-    $set: { status: "completed", completedAt: new Date(), lastError: null },
+/** Thrown when a worker reports on a job whose lease it no longer holds. */
+export class JobLeaseLostError extends Error {
+  readonly code = "job_lease_lost";
+  constructor(id: string, workerId: string) {
+    super(`Worker ${workerId} no longer holds the lease on job ${id}`);
+    this.name = "JobLeaseLostError";
+  }
+}
+
+/**
+ * Only the worker holding the lease may report on a job (#1330). Without a
+ * workerId the old unguarded behaviour is kept for existing callers.
+ */
+function ownedBy(id: string, workerId?: string) {
+  return workerId ? { _id: id, status: "processing", lockedBy: workerId } : { _id: id };
+}
+
+const historyEntry = (attempt: number | undefined, at: Date, error: string) => ({
+  $each: [{ attempt, at, error: error.slice(0, 500) }],
+  $slice: -10,
+});
+
+/** Returns false when `workerId` was given and no longer owns the job. */
+export async function markJobCompleted(id: string, workerId?: string): Promise<boolean> {
+  const updated = await JobRecord.findOneAndUpdate(ownedBy(id, workerId), {
+    $set: { status: "completed", completedAt: new Date(), lastError: null, lockedAt: null, lockedBy: null },
   });
+  return Boolean(updated);
 }
 
 export async function markJobFailed(
   id: string,
   error: string,
-  opts: { baseDelayMs?: number } = {}
+  opts: { baseDelayMs?: number; workerId?: string } = {}
 ): Promise<JobRecordDTO> {
   const doc = await JobRecord.findById(id);
   if (!doc) throw new Error(`Job ${id} not found`);
   const attempts = doc.attempts + 1;
   const willRetry = attempts < doc.maxAttempts;
+  const now = new Date();
+  const message = String(error);
 
-  if (willRetry) {
-    const delayMs = computeBackoffDelayMs(attempts, opts.baseDelayMs);
-    const nextRunAt = new Date(Date.now() + delayMs);
-    const updated = await JobRecord.findByIdAndUpdate(
-      id,
-      {
-        $set: {
-          status: "pending",
-          lastError: String(error).slice(0, 2000),
-          nextRunAt,
-          lockedAt: null,
-          lockedBy: null,
-        },
-        $inc: { attempts: 1 },
-        $push: { attemptHistory: { attempt: attempts, at: new Date(), error: String(error).slice(0, 500) } },
-      },
-      { new: true }
-    );
-    // Trim history to last 10
-    if (updated && updated.attemptHistory.length > 10) {
-      updated.attemptHistory = updated.attemptHistory.slice(-10);
-      await updated.save();
-    }
-    return toDto(updated!);
-  } else {
-    // Dead-letter: do not silently disappear
-    const updated = await JobRecord.findByIdAndUpdate(
-      id,
-      {
-        $set: {
-          status: "dead_letter",
-          lastError: String(error).slice(0, 2000),
-          lockedAt: null,
-          lockedBy: null,
-        },
-        $inc: { attempts: 1 },
-        $push: { attemptHistory: { attempt: attempts, at: new Date(), error: String(error).slice(0, 500) } },
-      },
-      { new: true }
-    );
-    if (updated && updated.attemptHistory.length > 10) {
-      updated.attemptHistory = updated.attemptHistory.slice(-10);
-      await updated.save();
-    }
-    return toDto(updated!);
+  // Dead-letter when out of attempts: failed jobs never silently disappear.
+  const $set: Record<string, unknown> = willRetry
+    ? { status: "pending", nextRunAt: new Date(now.getTime() + computeBackoffDelayMs(attempts, opts.baseDelayMs)) }
+    : { status: "dead_letter" };
+  const updated = await JobRecord.findOneAndUpdate(
+    ownedBy(id, opts.workerId),
+    {
+      $set: { ...$set, lastError: message.slice(0, 2000), lockedAt: null, lockedBy: null },
+      $inc: { attempts: 1 },
+      $push: { attemptHistory: historyEntry(attempts, now, message) },
+    },
+    { returnDocument: "after" }
+  );
+  if (!updated) throw new JobLeaseLostError(id, opts.workerId!);
+  return toDto(updated);
+}
+
+/** Outage deferrals allowed before a dependency failure counts as an attempt. */
+export const DEFAULT_MAX_OUTAGE_DEFERRALS = 20;
+const MAX_OUTAGE_DEFER_DELAY_MS = 5 * 60_000;
+
+export function maxOutageDeferrals(env: NodeJS.ProcessEnv = process.env): number {
+  return positiveInteger(env.JOB_QUEUE_MAX_OUTAGE_DEFERRALS, DEFAULT_MAX_OUTAGE_DEFERRALS);
+}
+
+/**
+ * Put a job back to `pending` because a dependency is down (#1329). Does not
+ * spend an attempt, so an outage cannot dead-letter the whole queue; the
+ * caller enforces the deferral cap. Throws JobLeaseLostError if not owned.
+ */
+export async function deferJob(
+  id: string,
+  workerId: string,
+  reason: string,
+  opts: { deferrals: number; baseDelayMs?: number }
+): Promise<JobRecordDTO> {
+  const now = new Date();
+  const delayMs = Math.min(MAX_OUTAGE_DEFER_DELAY_MS, computeBackoffDelayMs(opts.deferrals + 1, opts.baseDelayMs));
+  const error = `Deferred (dependency outage): ${reason}`;
+  const updated = await JobRecord.findOneAndUpdate(
+    ownedBy(id, workerId),
+    {
+      $set: { status: "pending", nextRunAt: new Date(now.getTime() + delayMs), lastError: error.slice(0, 2000), lockedAt: null, lockedBy: null },
+      $inc: { outageDeferrals: 1 },
+      $push: { attemptHistory: historyEntry(undefined, now, error) },
+    },
+    { returnDocument: "after" }
+  );
+  if (!updated) throw new JobLeaseLostError(id, workerId);
+  return toDto(updated);
+}
+
+export class DeadLetterRequeueError extends Error {
+  constructor(readonly httpStatus: 404 | 409, message: string) {
+    super(message);
+    this.name = "DeadLetterRequeueError";
   }
 }
 
-export async function requeueDeadLetter(id: string): Promise<JobRecordDTO> {
-  const doc = await JobRecord.findById(id);
-  if (!doc) throw new Error(`Job ${id} not found`);
-  if (doc.status !== "dead_letter") throw new Error(`Job ${id} is not dead_letter (status=${doc.status})`);
-  if (doc.archivedAt) throw new Error(`Job ${id} is archived and cannot be requeued`);
-  const updated = await JobRecord.findByIdAndUpdate(
-    id,
-    { $set: { status: "pending", nextRunAt: new Date(), lastError: null, attempts: 0, lockedAt: null, lockedBy: null } },
-    { new: true }
+/**
+ * Atomically move one dead-letter job back to `pending` (#1331). Concurrent
+ * requeues of the same job cannot both succeed: the second sees 409.
+ */
+export async function requeueDeadLetter(
+  id: string,
+  opts: { requestedBy?: string; reason?: string } = {}
+): Promise<JobRecordDTO> {
+  const now = new Date();
+  const note = `Requeued by ${opts.requestedBy ?? "unknown"}${opts.reason ? `: ${opts.reason}` : ""}`;
+  // `archivedAt: null` also matches legacy records that lack the field.
+  const updated = await JobRecord.findOneAndUpdate(
+    { _id: id, status: "dead_letter", archivedAt: null },
+    {
+      $set: { status: "pending", nextRunAt: now, lastError: null, attempts: 0, outageDeferrals: 0, lockedAt: null, lockedBy: null },
+      $push: { attemptHistory: historyEntry(undefined, now, note) },
+    },
+    { returnDocument: "after" }
   );
-  return toDto(updated!);
+  if (updated) return toDto(updated);
+
+  const doc = await JobRecord.findById(id);
+  if (!doc) throw new DeadLetterRequeueError(404, `Job ${id} not found`);
+  if (doc.archivedAt) throw new DeadLetterRequeueError(409, `Job ${id} is archived and cannot be requeued`);
+  throw new DeadLetterRequeueError(409, `Job ${id} is not dead_letter (status=${doc.status})`);
+}
+
+const WALLET_PATTERN = /\bG[A-Z2-7]{55}\b/g;
+
+export type RedactedJob = Omit<JobRecordDTO, "payload"> & {
+  payloadVersion: number | null;
+  payloadKeys: string[];
+};
+
+/**
+ * View safe for jobs:read callers (#1331): payload values dropped, error cut
+ * to 500 chars with Stellar wallet addresses masked.
+ */
+export function redactJob(job: JobRecordDTO): RedactedJob {
+  const { payload, ...rest } = job;
+  const fields = (payload ?? {}) as unknown as Record<string, unknown>;
+  return {
+    ...rest,
+    payloadVersion: typeof fields.version === "number" ? fields.version : null,
+    payloadKeys: Object.keys(fields).sort(),
+    lastError: job.lastError ? job.lastError.slice(0, 500).replace(WALLET_PATTERN, "G…") : null,
+  };
+}
+
+export const JOB_STATUSES = ["pending", "processing", "completed", "failed", "dead_letter"] as const;
+
+export interface JobInvariantInput {
+  _id?: unknown;
+  id?: string;
+  status: string;
+  attempts?: number;
+  maxAttempts?: number;
+  outageDeferrals?: number;
+  lockedBy?: string | null;
+  lockedAt?: Date | null;
+}
+
+export type JobInvariantCode =
+  | "unknown_status"
+  | "negative_counter"
+  | "attempts_exceed_max"
+  | "processing_without_owner"
+  | "owner_without_processing";
+
+/**
+ * Attempt balance and lease ownership invariants for one record (#1330).
+ * Returns every violated code; an empty array means the record is sound.
+ */
+export function checkJobInvariants(job: JobInvariantInput): JobInvariantCode[] {
+  const out: JobInvariantCode[] = [];
+  const attempts = job.attempts ?? 0;
+  const maxAttempts = job.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
+  if (!(JOB_STATUSES as readonly string[]).includes(job.status)) out.push("unknown_status");
+  if (attempts < 0 || (job.outageDeferrals ?? 0) < 0) out.push("negative_counter");
+  if (attempts > maxAttempts) out.push("attempts_exceed_max");
+  const owned = Boolean(job.lockedBy) && Boolean(job.lockedAt);
+  if (job.status === "processing" && !owned) out.push("processing_without_owner");
+  if (job.status !== "processing" && (job.lockedBy || job.lockedAt)) out.push("owner_without_processing");
+  return out;
+}
+
+/** Scan for records that break an invariant. Read-only; repair is manual. */
+export async function scanJobInvariants(
+  limit = 100
+): Promise<Array<{ id: string; type: string; status: string; violations: JobInvariantCode[] }>> {
+  const docs = await JobRecord.find({
+    $or: [
+      { status: { $nin: [...JOB_STATUSES] } },
+      { attempts: { $lt: 0 } },
+      { outageDeferrals: { $lt: 0 } },
+      { $expr: { $gt: ["$attempts", { $ifNull: ["$maxAttempts", DEFAULT_MAX_ATTEMPTS] }] } },
+      { status: "processing", $or: [{ lockedBy: null }, { lockedAt: null }] },
+      { status: { $ne: "processing" }, $or: [{ lockedBy: { $ne: null } }, { lockedAt: { $ne: null } }] },
+    ],
+  })
+    .limit(limit)
+    .lean();
+  return (docs as any[]).map((doc) => ({
+    id: String(doc._id),
+    type: doc.type,
+    status: doc.status,
+    violations: checkJobInvariants(doc),
+  }));
+}
+
+/** Longer than any healthy job should run; a live job past this would run twice. */
+export const DEFAULT_STALE_JOB_LEASE_MS = 15 * 60_000;
+
+/**
+ * Release jobs left in `processing` by a worker that died. The abandoned run
+ * counts as an attempt, so a job that keeps killing its worker is dead-lettered.
+ * Safe to run from several processes and to repeat after an interruption.
+ */
+export async function recoverStaleJobs(
+  leaseMs = DEFAULT_STALE_JOB_LEASE_MS,
+  now = new Date()
+): Promise<{ requeued: number; deadLettered: number }> {
+  const stale = { status: "processing", lockedAt: { $lt: new Date(now.getTime() - leaseMs) } };
+  const error = "Worker lease expired";
+  const release = (status: "pending" | "dead_letter") => ({
+    $set: { status, lastError: error, nextRunAt: now, lockedAt: null, lockedBy: null },
+    $inc: { attempts: 1 },
+    $push: { attemptHistory: { $each: [{ at: now, error }], $slice: -10 } },
+  });
+
+  // Exhausted jobs first, so the second update cannot pick them up.
+  const dead = await JobRecord.updateMany(
+    { ...stale, $expr: { $gte: [{ $add: ["$attempts", 1] }, "$maxAttempts"] } },
+    release("dead_letter")
+  );
+  const requeued = await JobRecord.updateMany(stale, release("pending"));
+  return { requeued: requeued.modifiedCount, deadLettered: dead.modifiedCount };
 }
 
 // ── Helpers for tests / observability ───────────────────────────────────────
