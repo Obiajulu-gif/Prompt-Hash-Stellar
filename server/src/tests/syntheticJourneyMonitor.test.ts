@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  runCriticalJourneySuite,
+  runReviewsJourney,
   runSyntheticJourney,
   runSyntheticMonitoringSuite,
   startPeriodicMonitoring,
+  type ReviewsJourneyConfig,
   type SyntheticMonitorConfig,
 } from "../services/syntheticJourneyMonitor";
 
@@ -245,5 +248,139 @@ describe("synthetic critical journey (#1039)", () => {
       info.mockRestore();
       warn.mockRestore();
     }
+  });
+});
+
+const reviewsConfig: ReviewsJourneyConfig = {
+  baseUrl: "https://market.example",
+  promptId: "42",
+  probeAddress: "GTESTBUYER",
+  maxAttempts: 3,
+  retryBaseMs: 1,
+};
+
+describe("synthetic reviews journey (#1355)", () => {
+  it("covers discovery, the public review feed, and both signature guards", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json([{ onChainId: 42 }]))
+      .mockResolvedValueOnce(json({ reviews: [], stats: {}, pagination: {} }))
+      .mockResolvedValueOnce(
+        json({ error: "reviewErrors.signatureRequired", code: "SIGNATURE_REQUIRED" }, 401),
+      )
+      .mockResolvedValueOnce(
+        json({ error: "reviewErrors.invalidSignature", code: "INVALID_REVIEW_SIGNATURE" }, 401),
+      );
+    const result = await runReviewsJourney(reviewsConfig, {
+      fetch: fetchMock,
+      sleep: vi.fn(),
+    });
+    expect(result.success).toBe(true);
+    expect(result.journey).toBe("reviews");
+    expect(result.steps.map((step) => step.name)).toEqual([
+      "browse",
+      "reviews",
+      "review-signature-guard",
+      "review-invalid-signature",
+    ]);
+    // The forge probe must never carry a real signature.
+    const forgedBody = JSON.parse(fetchMock.mock.calls[3][1].body);
+    expect(forgedBody.signature).toBe("synthetic-invalid-signature");
+  });
+
+  it("fails the authorization boundary when an unsigned write is unexpectedly accepted", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json([{}]))
+      .mockResolvedValueOnce(json({ reviews: [] }))
+      .mockResolvedValueOnce(json({ success: true }, 201));
+    const result = await runReviewsJourney(reviewsConfig, {
+      fetch: fetchMock,
+      sleep: vi.fn(),
+    });
+    expect(result.success).toBe(false);
+    expect(result.failedStep).toBe("review-signature-guard");
+    expect(result.steps[2].error).toBe("review_signature_guard_failed");
+    // Stops after the first failed step.
+    expect(result.steps).toHaveLength(3);
+  });
+
+  it("retries transient review-feed failures with backoff and then succeeds", async () => {
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json([{}]))
+      .mockResolvedValueOnce(json({ code: "TEMPORARY_FAILURE" }, 503))
+      .mockResolvedValueOnce(json({ reviews: [] }))
+      .mockResolvedValueOnce(json({ code: "SIGNATURE_REQUIRED" }, 401))
+      .mockResolvedValueOnce(json({ code: "INVALID_REVIEW_SIGNATURE" }, 401));
+    const result = await runReviewsJourney(reviewsConfig, { fetch: fetchMock, sleep });
+    expect(result.success).toBe(true);
+    expect(result.steps[1]).toMatchObject({ name: "reviews", attempts: 2 });
+    expect(sleep).toHaveBeenCalledWith(1);
+  });
+
+  it("stops after a bounded number of attempts when discovery is unavailable", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json({}, 503));
+    const result = await runReviewsJourney(reviewsConfig, {
+      fetch: fetchMock,
+      sleep: vi.fn(),
+    });
+    expect(result).toMatchObject({ success: false, failedStep: "browse" });
+    expect(result.steps).toHaveLength(1);
+    expect(result.steps[0]).toMatchObject({ attempts: 3, status: 503 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+});
+
+/** URL-routed fetch mock so concurrently-run journeys resolve deterministically. */
+function routedFetch(overrides: Record<string, Response> = {}) {
+  return vi.fn((url: string, init: RequestInit) => {
+    const target = String(url);
+    for (const [fragment, response] of Object.entries(overrides)) {
+      if (target.includes(fragment)) return Promise.resolve(response);
+    }
+    if (target.includes("/api/prompts/index")) return Promise.resolve(json([{}]));
+    if (target.includes("/api/auth/challenge"))
+      return Promise.resolve(json({ token: "t", challenge: "c" }));
+    if (target.includes("/api/prompts/unlock"))
+      return Promise.resolve(json({ code: "INVALID_SIGNATURE" }, 401));
+    if (target.includes("/api/reviews/list")) return Promise.resolve(json({ reviews: [] }));
+    if (target.includes("/api/reviews/submit")) {
+      const body = JSON.parse(init.body as string);
+      return Promise.resolve(
+        body.signature
+          ? json({ code: "INVALID_REVIEW_SIGNATURE" }, 401)
+          : json({ code: "SIGNATURE_REQUIRED" }, 401),
+      );
+    }
+    return Promise.resolve(json({}, 404));
+  });
+}
+
+describe("synthetic critical-journey suite (#1355)", () => {
+  it("runs the unlock and reviews journeys and reports both as passing", async () => {
+    const result = await runCriticalJourneySuite(
+      { baseUrl: "https://market.example", promptId: "42", probeAddress: "GTESTBUYER" },
+      { fetch: routedFetch() as unknown as typeof fetch, sleep: vi.fn() },
+    );
+    expect(result.success).toBe(true);
+    expect(result.failedJourneys).toEqual([]);
+    expect(result.unlock.success).toBe(true);
+    expect(result.reviews.success).toBe(true);
+  });
+
+  it("reports each journey independently when the reviews feed is down", async () => {
+    const fetchMock = routedFetch({
+      "/api/reviews/list": json({ error: "boom" }, 500),
+    });
+    const result = await runCriticalJourneySuite(
+      { baseUrl: "https://market.example", promptId: "42", probeAddress: "GTESTBUYER" },
+      { fetch: fetchMock, sleep: vi.fn() },
+    );
+    expect(result.success).toBe(false);
+    expect(result.failedJourneys).toEqual(["reviews"]);
+    expect(result.unlock.success).toBe(true);
+    expect(result.reviews.success).toBe(false);
   });
 });
