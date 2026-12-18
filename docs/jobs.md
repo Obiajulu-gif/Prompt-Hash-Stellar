@@ -24,7 +24,7 @@ A durable background job system with retry, exponential backoff, and dead-letter
 
 - `maxAttempts` default 5 (override per `enqueueJob` options).
 - On failure, `markJobFailed` computes `delay = baseDelay * 2^(attempt-1)` (base 1000ms, deterministic, no random jitter so tests stay stable). The job goes back to `pending` with `nextRunAt = now + delay` and `attemptHistory` appended.
-- After `maxAttempts`, status becomes `dead_letter` instead of silently disappearing. Operators inspect via `GET /api/jobs/dead-letter` and requeue with `POST /api/jobs/:id/requeue`.
+- After `maxAttempts`, status becomes `dead_letter` instead of silently disappearing. Operators inspect via `GET /api/jobs/dead-letter` and requeue with `POST /api/jobs/:id/requeue`. Outage deferral, redaction and lease rules: [job-dead-letter-and-outage.md](job-dead-letter-and-outage.md).
 - All failures are observable via `lastError`, `attempts`, `nextRunAt`, and the `GET /api/jobs` listing.
 
 ## Idempotency

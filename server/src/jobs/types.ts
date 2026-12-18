@@ -108,4 +108,6 @@ export interface JobRecordDTO {
   nextRunAt: Date;
   createdAt: Date;
   archivedAt?: Date | null;
+  /** Times the job was put back because a dependency was down (#1329). */
+  outageDeferrals?: number;
 }
