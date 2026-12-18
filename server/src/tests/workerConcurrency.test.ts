@@ -45,7 +45,7 @@ describe("worker concurrency", () => {
 
       releases[0](new Error("boom"));
       await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(3));
-      expect(queue.markJobFailed).toHaveBeenCalledWith("a", "boom");
+      expect(queue.markJobFailed).toHaveBeenCalledWith("a", "boom", { workerId: expect.any(String) });
     } finally {
       worker.stop();
       releases.forEach((release) => release());

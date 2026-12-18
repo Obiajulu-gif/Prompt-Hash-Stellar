@@ -8,8 +8,9 @@
  *   // or for testing: `processOne(workerId)` to handle a single job deterministically.
  */
 
-import { claimNextJob, markJobCompleted, markJobFailed } from "./jobQueue";
+import { claimNextJob, deferJob, markJobCompleted, markJobFailed, maxOutageDeferrals } from "./jobQueue";
 import type { JobRecordDTO } from "./types";
+import { DependencyFailureError } from "../services/dependencyFallbackPolicy";
 
 // Handler registry — each handler is a pure async function that either resolves or throws.
 import { handleSettlementPoll } from "./handlers/settlementPoll";
@@ -37,7 +38,7 @@ export function getHandler(type: string): Handler | undefined {
 }
 
 /** Identifiers only: payloads and error text can carry wallet data. */
-function logJob(event: "job.completed" | "job.failed", job: JobRecordDTO): void {
+function logJob(event: "job.completed" | "job.failed" | "job.deferred" | "job.lease_lost", job: JobRecordDTO): void {
   console.log(
     JSON.stringify({
       timestamp: new Date().toISOString(),
@@ -56,18 +57,51 @@ export async function processOne(workerId = `worker-${process.pid}`): Promise<Jo
 
   const handler = getHandler(job.type);
   if (!handler) {
-    return markJobFailed(job.id, `No handler registered for job type: ${job.type}`);
+    return reportFailure(job, workerId, `No handler registered for job type: ${job.type}`);
   }
 
   try {
     await handler(job);
-    await markJobCompleted(job.id);
-    logJob("job.completed", job);
-    return job;
   } catch (err: any) {
-    const message = err?.message ?? String(err);
+    if (isOutage(err) && (job.outageDeferrals ?? 0) < maxOutageDeferrals()) {
+      logJob("job.deferred", job);
+      return guardLease(job, () =>
+        deferJob(job.id, workerId, `${err.dependency} ${err.failureMode}`, { deferrals: job.outageDeferrals ?? 0 })
+      );
+    }
     logJob("job.failed", job);
-    return markJobFailed(job.id, message);
+    return reportFailure(job, workerId, err?.message ?? String(err));
+  }
+  // Lease recovered and handed to another worker: that worker now owns the result.
+  if ((await markJobCompleted(job.id, workerId)) === false) {
+    logJob("job.lease_lost", job);
+    return null;
+  }
+  logJob("job.completed", job);
+  return job;
+}
+
+/**
+ * A dependency outage is not the job's fault (#1329): defer instead of
+ * spending an attempt. Auth failures and bad data still count, since waiting
+ * will not fix them.
+ */
+const OUTAGE_MODES = new Set(["timeout", "connection_refused", "rate_limited", "unavailable"]);
+function isOutage(err: unknown): err is DependencyFailureError {
+  return err instanceof DependencyFailureError && OUTAGE_MODES.has(err.failureMode);
+}
+
+function reportFailure(job: JobRecordDTO, workerId: string, message: string) {
+  return guardLease(job, () => markJobFailed(job.id, message, { workerId }));
+}
+
+async function guardLease(job: JobRecordDTO, report: () => Promise<JobRecordDTO>): Promise<JobRecordDTO | null> {
+  try {
+    return await report();
+  } catch (err: any) {
+    if (err?.code !== "job_lease_lost") throw err;
+    logJob("job.lease_lost", job);
+    return null;
   }
 }
 
