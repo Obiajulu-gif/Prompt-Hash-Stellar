@@ -1,0 +1,43 @@
+{
+  "scenarioType": "soroban_rpc_timeout",
+  "seed": 1402,
+  "fixture": {
+    "fixtureId": "fx_soroban_timeout_1402",
+    "scenarioType": "soroban_rpc_timeout",
+    "seed": 1402,
+    "description": "Soroban RPC responds with TRY_AGAIN_LATER followed by tx_too_late; recovery re-simulates and extends ledger bounds.",
+    "initialState": {
+      "promptId": "prompt_9354",
+      "buyerAddress": "GBZXN7PIRZGNMHGA728R374OXZW6W5Y45PNM26QCOHOHOGIPLDTZQK7U",
+      "priceXlm": 50,
+      "initialLedger": 50022265,
+      "maxLedgerBound": 50022270
+    },
+    "simulatedFault": {
+      "step": "sendTransaction",
+      "errorCode": "tx_too_late",
+      "errorDetails": {
+        "rpcStatus": "TRY_AGAIN_LATER",
+        "coreCode": "tx_too_late"
+      },
+      "canRetry": true,
+      "maxAttempts": 3
+    },
+    "expectedRecovery": {
+      "action": "RETRY",
+      "compensationSteps": [
+        "query_latest_ledger_sequence",
+        "re_simulate_soroban_footprint",
+        "extend_max_ledger_bounds",
+        "re_sign_and_broadcast"
+      ],
+      "expectedState": {
+        "operationStatus": "CONFIRMED",
+        "confirmedLedger": 50022273,
+        "attemptsCount": 2,
+        "txHash": "21d0f0f4600680d848d576a75a5e4d56f527a0dfa6a0aa3dc8e8b178f0ce3a7d"
+      }
+    },
+    "fingerprint": "b490e4cffd70590d9597036b1a124add92c557b04bfd65a1ac90ebd75deaef90"
+  }
+}

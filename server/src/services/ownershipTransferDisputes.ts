@@ -170,6 +170,25 @@ export function validateEvidence(
   return { ok: true, note: input.note.trim(), evidenceUrl };
 }
 
+export interface EvidenceItemLike {
+  wallet: string;
+  note: string;
+  evidenceUrl?: string | null;
+}
+
+/**
+ * Whether `item` repeats evidence this wallet already submitted (#1403). A
+ * client that retries after a lost response re-sends the same note and link;
+ * that is a replay, not a second item, so it must not use up the item cap or
+ * write a second audit event. Compare validated values (trimmed note,
+ * normalized URL).
+ */
+export function isDuplicateEvidence(existing: readonly EvidenceItemLike[], item: EvidenceItemLike): boolean {
+  return existing.some(
+    (e) => e.wallet === item.wallet && e.note === item.note && (e.evidenceUrl ?? "") === (item.evidenceUrl ?? ""),
+  );
+}
+
 const STATUS_LABELS: Record<DisputeStatus, string> = {
   open: "Under review. The listing is on hold.",
   accepted: "Accepted. The transfer was reversed.",

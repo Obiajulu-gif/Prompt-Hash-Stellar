@@ -1,0 +1,49 @@
+{
+  "scenarioType": "partial_bulk_finality_collision",
+  "seed": 1404,
+  "fixture": {
+    "fixtureId": "fx_bulk_finality_1404",
+    "scenarioType": "partial_bulk_finality_collision",
+    "seed": 1404,
+    "description": "Bulk retire attempts to retire an already-retired prompt; Soroban throws InvalidStatusTransition.",
+    "initialState": {
+      "creatorAddress": "GCREATOR111111111111111111111111111111111111111111111111111",
+      "batchPromptIds": [
+        "prompt_active_1_1404",
+        "prompt_already_retired_1404",
+        "prompt_active_2_1404"
+      ],
+      "alreadyRetiredPromptId": "prompt_already_retired_1404"
+    },
+    "simulatedFault": {
+      "step": "set_prompt_sale_status",
+      "errorCode": "InvalidStatusTransition",
+      "errorDetails": {
+        "contractError": "ensure(prompt.status != PromptSaleStatus::Retired, Error::InvalidStatusTransition)"
+      },
+      "canRetry": false,
+      "maxAttempts": 1
+    },
+    "expectedRecovery": {
+      "action": "ROLLBACK",
+      "compensationSteps": [
+        "isolate_failed_prompt_id",
+        "record_itemized_failure_diagnostics",
+        "allow_unaffected_prompts_to_commit",
+        "render_creator_ledger_finality_warning"
+      ],
+      "expectedState": {
+        "succeededCount": 2,
+        "failedCount": 1,
+        "itemizedFailures": [
+          {
+            "promptId": "prompt_already_retired_1404",
+            "error": "Prompt is already retired on Soroban ledger; status change is irreversible.",
+            "isIrreversible": true
+          }
+        ]
+      }
+    },
+    "fingerprint": "4eb0be0208e2874cb5ea5135ef2095187ec63f02db10d74e31611280f1ec7189"
+  }
+}
