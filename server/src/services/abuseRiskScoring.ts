@@ -171,6 +171,117 @@ export interface RiskAssessment {
   summary: string;
 }
 
+export interface SignalAttribution {
+  code: RiskSignalCode;
+  points: number;
+  weightedPoints: number;
+  sharePercent: number;
+  observed: number | string | boolean;
+  threshold: number | string | boolean;
+  explanation: string;
+  critical: boolean;
+}
+
+export interface RiskExplanation {
+  decision: RiskDecision;
+  score: number;
+  rawScore: number;
+  impactWeight: number;
+  trustCredit: number;
+  corroborationApplied: boolean;
+  corroborationReason: string | null;
+  criticalSignalPresent: boolean;
+  degraded: boolean;
+  thresholds: {
+    stepUpAt: number;
+    reviewAt: number;
+    blockAt: number;
+  };
+  factors: SignalAttribution[];
+  summary: string;
+}
+
+export const HIGH_IMPACT_OPERATIONS: readonly HighImpactOperation[] = [
+  "unlock",
+  "purchase",
+  "bulk_purchase",
+  "price_change",
+  "ownership_transfer",
+  "payout_request",
+  "api_key_create",
+  "bulk_import",
+];
+
+/**
+ * Build a structured, reviewer-ready explanation from a RiskAssessment.
+ * Pure and deterministic: exposes weighted per-signal contributions, share of
+ * raw risk, corroboration caps, and degradation status.
+ */
+export function buildRiskExplanation(
+  assessment: RiskAssessment,
+  thresholds: RiskThresholds = DEFAULT_RISK_THRESHOLDS,
+): RiskExplanation {
+  const hasCritical = assessment.signals.some((s) => s.critical);
+  const degraded =
+    assessment.signals.length === 0 &&
+    assessment.summary.startsWith("Risk data unavailable");
+
+  let corroborationApplied = false;
+  let corroborationReason: string | null = null;
+  if (assessment.signals.length === 1 && assessment.score >= thresholds.reviewAt) {
+    corroborationApplied = true;
+    corroborationReason =
+      "Single signal capped at step_up; at least 2 distinct signals are required for review or block.";
+  } else if (
+    assessment.signals.length >= 2 &&
+    assessment.score >= thresholds.blockAt &&
+    !hasCritical
+  ) {
+    corroborationApplied = true;
+    corroborationReason =
+      "Score reached block threshold without a critical signal; capped at review.";
+  }
+
+  const factors: SignalAttribution[] = assessment.signals
+    .map((signal, idx) => ({
+      idx,
+      attr: {
+        code: signal.code,
+        points: signal.points,
+        weightedPoints: Math.round(signal.points * assessment.impactWeight),
+        sharePercent:
+          assessment.rawScore > 0
+            ? Math.round((signal.points / assessment.rawScore) * 100)
+            : 0,
+        observed: signal.observed,
+        threshold: signal.threshold,
+        explanation: signal.explanation,
+        critical: signal.critical,
+      },
+    }))
+    .sort((a, b) => b.attr.points - a.attr.points || a.idx - b.idx)
+    .map((entry) => entry.attr);
+
+  return {
+    decision: assessment.decision,
+    score: assessment.score,
+    rawScore: assessment.rawScore,
+    impactWeight: assessment.impactWeight,
+    trustCredit: assessment.trustCredit,
+    corroborationApplied,
+    corroborationReason,
+    criticalSignalPresent: hasCritical,
+    degraded,
+    thresholds: {
+      stepUpAt: thresholds.stepUpAt,
+      reviewAt: thresholds.reviewAt,
+      blockAt: thresholds.blockAt,
+    },
+    factors,
+    summary: assessment.summary,
+  };
+}
+
 export function hashSubject(wallet: string): string {
   return createHash("sha256").update(wallet.trim().toLowerCase()).digest("hex");
 }
@@ -702,6 +813,50 @@ export interface EvaluationOutcome {
   reviewId?: string;
   /** True when an approved review released a held operation. */
   releasedByReview: boolean;
+  /** True when enqueueing a review failed (decision still enforced). */
+  queueDegraded?: boolean;
+}
+
+export interface ExplainOutcome {
+  assessment: RiskAssessment;
+  explanation: RiskExplanation;
+  degraded: boolean;
+  retryable: boolean;
+}
+
+/**
+ * Pure read-only dry-run explanation for operators and reviewers.
+ * Never mutates the activity ledger or enqueues review items.
+ * On ledger error, degrades safely and marks the call retryable.
+ */
+export function explainOperation(
+  ctx: OperationContext,
+  options: EvaluateOptions = {},
+): ExplainOutcome {
+  const ledger = options.ledger ?? abuseActivityLedger;
+  const thresholds = options.thresholds ?? DEFAULT_RISK_THRESHOLDS;
+  let assessment: RiskAssessment;
+  let degraded = false;
+  try {
+    assessment = assessRisk(
+      ctx,
+      ledger.history(ctx.wallet),
+      ledger.recent(ctx),
+      thresholds,
+    );
+  } catch (err) {
+    degraded = true;
+    assessment = degradedAssessment(
+      ctx.operation,
+      err instanceof Error ? err.message : "unknown error",
+    );
+  }
+  return {
+    assessment,
+    explanation: buildRiskExplanation(assessment, thresholds),
+    degraded,
+    retryable: degraded,
+  };
 }
 
 /**
@@ -740,15 +895,17 @@ export function evaluateOperation(
     queue.consumeApproval(ctx.wallet, ctx.operation, ctx.target);
 
   let reviewId: string | undefined;
+  let queueDegraded = false;
   if (!releasedByReview && (assessment.decision === "review" || assessment.decision === "block")) {
     try {
       reviewId = queue.enqueue(ctx, assessment).id;
     } catch {
       // Queue failure must not turn a decision into an outage.
+      queueDegraded = true;
     }
   }
 
   const action = releasedByReview ? "allow" : effectiveDecision(mode, assessment.decision);
 
-  return { assessment, action, reviewId, releasedByReview };
+  return { assessment, action, reviewId, releasedByReview, queueDegraded };
 }

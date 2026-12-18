@@ -29,6 +29,7 @@ import { drRouter } from "./routes/drRoutes.js";
 import { exportRouter } from "./routes/exportRoutes";
 import { policyLimitRouter } from "./routes/policyLimitRoutes";
 import { operationRecoveryRouter } from "./routes/operationRecoveryRoutes";
+import { operationHistoryRouter } from "./routes/operationHistoryRoutes"; // #1409
 import { receiptRouter } from "./routes/receiptRoutes";
 import { maintenanceBannerRouter } from "./routes/maintenanceBannerRoutes";
 import { externalIdentityRouter } from "./routes/externalIdentityRoutes";
@@ -124,6 +125,7 @@ app.use("/api/admin/allow-list", allowListRouter); // #1025
 app.use("/api/admin/projections", projectionReplayRouter); // #1024
 app.use("/api/admin/ownership-disputes", ownershipDisputeAdminRouter); // #907
 app.use("/api/recovery", operationRecoveryRouter);
+app.use("/api/operation-history", operationHistoryRouter); // #1409
 app.use("/api/receipts", receiptRouter);
 app.use("/api/admin/abuse-risk", abuseRiskRouter);
 app.use("/api/admin/retention-holds", retentionHoldRouter);
