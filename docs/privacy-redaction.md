@@ -14,6 +14,8 @@ Edge cases:
 
 - Malformed or nested payloads are still redacted; redaction never throws because
   of depth/cycles.
+- Cyclic export values are serialized as `[CIRCULAR]`; deeply nested values are
+  truncated and sibling/string limits remain enforced.
 - Missing or retry payload fields do not invent values.
 - Authorization failures produce no private record fields or denied reason details.
 - Redaction is fail-closed: if a key is sensitive, its value is omitted even when

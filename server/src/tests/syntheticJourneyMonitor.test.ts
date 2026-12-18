@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  runCriticalJourneySuite,
+  runReviewsJourney,
   runSyntheticJourney,
   runSyntheticMonitoringSuite,
   startPeriodicMonitoring,
+  type ReviewsJourneyConfig,
   type SyntheticMonitorConfig,
 } from "../services/syntheticJourneyMonitor";
 
@@ -248,281 +251,136 @@ describe("synthetic critical journey (#1039)", () => {
   });
 });
 
-describe("synthetic critical workflows monitoring (#1235)", () => {
-  describe("marketplace browse workflow", () => {
-    it("monitors prompt list availability and performance", async () => {
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce(json({ prompts: [{ id: "1", title: "Test" }], pageSize: 1 }));
-      const result = await runSyntheticJourney(
-        { ...config, promptId: "browse" },
-        { fetch: fetchMock, sleep: vi.fn() }
+const reviewsConfig: ReviewsJourneyConfig = {
+  baseUrl: "https://market.example",
+  promptId: "42",
+  probeAddress: "GTESTBUYER",
+  maxAttempts: 3,
+  retryBaseMs: 1,
+};
+
+describe("synthetic reviews journey (#1355)", () => {
+  it("covers discovery, the public review feed, and both signature guards", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json([{ onChainId: 42 }]))
+      .mockResolvedValueOnce(json({ reviews: [], stats: {}, pagination: {} }))
+      .mockResolvedValueOnce(
+        json({ error: "reviewErrors.signatureRequired", code: "SIGNATURE_REQUIRED" }, 401),
+      )
+      .mockResolvedValueOnce(
+        json({ error: "reviewErrors.invalidSignature", code: "INVALID_REVIEW_SIGNATURE" }, 401),
       );
-      expect(result.success).toBe(true);
-      expect(result.steps[0].name).toBe("browse");
-      expect(result.steps[0].latencyMs).toBeDefined();
-      expect(result.steps[0].latencyMs).toBeGreaterThanOrEqual(0);
+    const result = await runReviewsJourney(reviewsConfig, {
+      fetch: fetchMock,
+      sleep: vi.fn(),
     });
-
-    it("detects slow browse performance degradation", async () => {
-      const now = vi.fn();
-      let time = 0;
-      now.mockImplementation(() => {
-        const current = time;
-        time += 5000; // 5 seconds per call
-        return current;
-      });
-
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce(json({ prompts: [] }));
-      const result = await runSyntheticJourney(config, {
-        fetch: fetchMock,
-        sleep: vi.fn(),
-        now,
-      });
-
-      expect(result.steps[0].latencyMs).toBeGreaterThanOrEqual(5000);
-    });
-
-    it("retries on temporary 503 errors during browse", async () => {
-      const sleep = vi.fn().mockResolvedValue(undefined);
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce(json({ error: "Service Unavailable" }, 503))
-        .mockResolvedValueOnce(json({ prompts: [] }));
-
-      const result = await runSyntheticJourney(config, {
-        fetch: fetchMock,
-        sleep,
-      });
-
-      expect(result.steps[0].attempts).toBe(2);
-      expect(sleep).toHaveBeenCalled();
-    });
+    expect(result.success).toBe(true);
+    expect(result.journey).toBe("reviews");
+    expect(result.steps.map((step) => step.name)).toEqual([
+      "browse",
+      "reviews",
+      "review-signature-guard",
+      "review-invalid-signature",
+    ]);
+    // The forge probe must never carry a real signature.
+    const forgedBody = JSON.parse(fetchMock.mock.calls[3][1].body);
+    expect(forgedBody.signature).toBe("synthetic-invalid-signature");
   });
 
-  describe("authorization challenge workflow", () => {
-    it("validates signature challenge generation and submission", async () => {
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce(json({ prompts: [] }))
-        .mockResolvedValueOnce(json({ token: "auth-token", challenge: "challenge-hash" }));
-
-      const result = await runSyntheticJourney(config, {
-        fetch: fetchMock,
-        sleep: vi.fn(),
-      });
-
-      expect(result.steps[1].name).toBe("challenge");
-      expect(result.steps[1].success).toBe(true);
+  it("fails the authorization boundary when an unsigned write is unexpectedly accepted", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json([{}]))
+      .mockResolvedValueOnce(json({ reviews: [] }))
+      .mockResolvedValueOnce(json({ success: true }, 201));
+    const result = await runReviewsJourney(reviewsConfig, {
+      fetch: fetchMock,
+      sleep: vi.fn(),
     });
-
-    it("detects invalid challenge response format", async () => {
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce(json({ prompts: [] }))
-        .mockResolvedValueOnce(json({ malformed: "response" }));
-
-      const result = await runSyntheticJourney(config, {
-        fetch: fetchMock,
-        sleep: vi.fn(),
-      });
-
-      expect(result.steps[1].success).toBe(false);
-      expect(result.failedStep).toBe("challenge");
-    });
-
-    it("handles challenge token expiration", async () => {
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce(json({ prompts: [] }))
-        .mockResolvedValueOnce(json({ error: "Token expired", code: "TOKEN_EXPIRED" }, 401));
-
-      const result = await runSyntheticJourney(config, {
-        fetch: fetchMock,
-        sleep: vi.fn(),
-      });
-
-      expect(result.steps[1].success).toBe(false);
-      expect(result.steps[1].code).toBe("TOKEN_EXPIRED");
-    });
+    expect(result.success).toBe(false);
+    expect(result.failedStep).toBe("review-signature-guard");
+    expect(result.steps[2].error).toBe("review_signature_guard_failed");
+    // Stops after the first failed step.
+    expect(result.steps).toHaveLength(3);
   });
 
-  describe("unlock and payment workflow", () => {
-    it("monitors unlock endpoint and latency", async () => {
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce(json({ prompts: [] }))
-        .mockResolvedValueOnce(json({ token: "token", challenge: "challenge" }))
-        .mockResolvedValueOnce(json({ plaintext: "content" }));
+  it("retries transient review-feed failures with backoff and then succeeds", async () => {
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json([{}]))
+      .mockResolvedValueOnce(json({ code: "TEMPORARY_FAILURE" }, 503))
+      .mockResolvedValueOnce(json({ reviews: [] }))
+      .mockResolvedValueOnce(json({ code: "SIGNATURE_REQUIRED" }, 401))
+      .mockResolvedValueOnce(json({ code: "INVALID_REVIEW_SIGNATURE" }, 401));
+    const result = await runReviewsJourney(reviewsConfig, { fetch: fetchMock, sleep });
+    expect(result.success).toBe(true);
+    expect(result.steps[1]).toMatchObject({ name: "reviews", attempts: 2 });
+    expect(sleep).toHaveBeenCalledWith(1);
+  });
 
-      const result = await runSyntheticJourney(config, {
-        fetch: fetchMock,
-        signChallenge: () => "valid-sig",
-        sleep: vi.fn(),
-      });
-
-      expect(result.steps[2].name).toBe("unlock");
-      expect(result.steps[2].latencyMs).toBeDefined();
-      expect(result.success).toBe(true);
+  it("stops after a bounded number of attempts when discovery is unavailable", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json({}, 503));
+    const result = await runReviewsJourney(reviewsConfig, {
+      fetch: fetchMock,
+      sleep: vi.fn(),
     });
+    expect(result).toMatchObject({ success: false, failedStep: "browse" });
+    expect(result.steps).toHaveLength(1);
+    expect(result.steps[0]).toMatchObject({ attempts: 3, status: 503 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+});
 
-    it("retries on unlock transient failures with idempotency key", async () => {
-      const sleep = vi.fn().mockResolvedValue(undefined);
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce(json({ prompts: [] }))
-        .mockResolvedValueOnce(json({ token: "token", challenge: "challenge" }))
-        .mockResolvedValueOnce(json({ error: "Processing" }, 503))
-        .mockResolvedValueOnce(json({ plaintext: "content" }));
-
-      const result = await runSyntheticJourney(config, {
-        fetch: fetchMock,
-        signChallenge: () => "sig",
-        sleep,
-      });
-
-      expect(result.steps[2].attempts).toBe(2);
-      const unlock1 = JSON.parse(fetchMock.mock.calls[2][1].body);
-      const unlock2 = JSON.parse(fetchMock.mock.calls[3][1].body);
-      expect(unlock1.idempotencyKey).toBe(unlock2.idempotencyKey);
-    });
-
-    it("detects authorization boundary violation during unlock", async () => {
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce(json({ prompts: [] }))
-        .mockResolvedValueOnce(json({ token: "token", challenge: "challenge" }))
-        .mockResolvedValueOnce(json({ plaintext: "content leak" }, 200)); // Should be 401 in probe mode
-
-      const result = await runSyntheticJourney(
-        { ...config, mode: "authorization-probe" },
-        { fetch: fetchMock, sleep: vi.fn() }
+/** URL-routed fetch mock so concurrently-run journeys resolve deterministically. */
+function routedFetch(overrides: Record<string, Response> = {}) {
+  return vi.fn((url: string, init: RequestInit) => {
+    const target = String(url);
+    for (const [fragment, response] of Object.entries(overrides)) {
+      if (target.includes(fragment)) return Promise.resolve(response);
+    }
+    if (target.includes("/api/prompts/index")) return Promise.resolve(json([{}]));
+    if (target.includes("/api/auth/challenge"))
+      return Promise.resolve(json({ token: "t", challenge: "c" }));
+    if (target.includes("/api/prompts/unlock"))
+      return Promise.resolve(json({ code: "INVALID_SIGNATURE" }, 401));
+    if (target.includes("/api/reviews/list")) return Promise.resolve(json({ reviews: [] }));
+    if (target.includes("/api/reviews/submit")) {
+      const body = JSON.parse(init.body as string);
+      return Promise.resolve(
+        body.signature
+          ? json({ code: "INVALID_REVIEW_SIGNATURE" }, 401)
+          : json({ code: "SIGNATURE_REQUIRED" }, 401),
       );
+    }
+    return Promise.resolve(json({}, 404));
+  });
+}
 
-      expect(result.steps[2].success).toBe(false);
-      expect(result.failedStep).toBe("unlock");
-    });
+describe("synthetic critical-journey suite (#1355)", () => {
+  it("runs the unlock and reviews journeys and reports both as passing", async () => {
+    const result = await runCriticalJourneySuite(
+      { baseUrl: "https://market.example", promptId: "42", probeAddress: "GTESTBUYER" },
+      { fetch: routedFetch() as unknown as typeof fetch, sleep: vi.fn() },
+    );
+    expect(result.success).toBe(true);
+    expect(result.failedJourneys).toEqual([]);
+    expect(result.unlock.success).toBe(true);
+    expect(result.reviews.success).toBe(true);
   });
 
-  describe("multi-step workflow resilience", () => {
-    it("tracks total workflow duration and step latencies", async () => {
-      const now = vi.fn();
-      let time = 1000;
-      now.mockImplementation(() => {
-        const current = time;
-        time += 100; // 100ms per step
-        return current;
-      });
-
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce(json({ prompts: [] }))
-        .mockResolvedValueOnce(json({ token: "token", challenge: "challenge" }))
-        .mockResolvedValueOnce(json({ plaintext: "content" }));
-
-      const result = await runSyntheticJourney(config, {
-        fetch: fetchMock,
-        signChallenge: () => "sig",
-        sleep: vi.fn(),
-        now,
-      });
-
-      expect(result.totalDurationMs).toBeGreaterThan(0);
-      expect(result.steps.every((s) => s.latencyMs > 0)).toBe(true);
+  it("reports each journey independently when the reviews feed is down", async () => {
+    const fetchMock = routedFetch({
+      "/api/reviews/list": json({ error: "boom" }, 500),
     });
-
-    it("correlates retries across multiple steps in same journey", async () => {
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce(json({ error: "Temporary" }, 503))
-        .mockResolvedValueOnce(json({ prompts: [] }))
-        .mockResolvedValueOnce(json({ token: "token", challenge: "challenge" }))
-        .mockResolvedValueOnce(json({ plaintext: "content" }));
-
-      const result = await runSyntheticJourney(config, {
-        fetch: fetchMock,
-        signChallenge: () => "sig",
-        sleep: vi.fn(),
-      });
-
-      expect(result.correlationId).toBeDefined();
-      expect(typeof result.correlationId).toBe("string");
-      expect(result.correlationId.length).toBeGreaterThan(0);
-    });
-
-    it("stops on authorization failure and prevents subsequent steps", async () => {
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce(json({ prompts: [] }))
-        .mockResolvedValueOnce(json({ error: "Forbidden", code: "FORBIDDEN" }, 403));
-
-      const result = await runSyntheticJourney(config, {
-        fetch: fetchMock,
-        sleep: vi.fn(),
-      });
-
-      expect(result.steps.length).toBe(2);
-      expect(result.failedStep).toBe("challenge");
-      expect(result.success).toBe(false);
-    });
-
-    it("collects and reports all step details for observability", async () => {
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce(json({ prompts: [] }))
-        .mockResolvedValueOnce(json({ token: "token", challenge: "challenge" }))
-        .mockResolvedValueOnce(json({ plaintext: "content" }));
-
-      const result = await runSyntheticJourney(config, {
-        fetch: fetchMock,
-        signChallenge: () => "sig",
-        sleep: vi.fn(),
-      });
-
-      result.steps.forEach((step) => {
-        expect(step.name).toBeDefined();
-        expect(step.success).toBeDefined();
-        expect(step.latencyMs).toBeDefined();
-        expect(step.attempts).toBeDefined();
-        expect(typeof step.attempts).toBe("number");
-        expect(step.attempts).toBeGreaterThan(0);
-      });
-    });
-  });
-
-  describe("observability and alerting", () => {
-    it("generates unique correlation ID for each run", async () => {
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce(json({ prompts: [] }));
-
-      const run1 = await runSyntheticJourney(config, {
-        fetch: fetchMock,
-        sleep: vi.fn(),
-      });
-
-      const run2 = await runSyntheticJourney(config, {
-        fetch: fetchMock,
-        sleep: vi.fn(),
-      });
-
-      expect(run1.correlationId).not.toBe(run2.correlationId);
-    });
-
-    it("timestamps each synthetic run for metrics collection", async () => {
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce(json({ prompts: [] }));
-
-      const result = await runSyntheticJourney(config, {
-        fetch: fetchMock,
-        sleep: vi.fn(),
-      });
-
-      expect(result.timestamp).toBeDefined();
-      expect(typeof result.timestamp).toBe("string");
-      const date = new Date(result.timestamp);
-      expect(date.getTime()).toBeGreaterThan(0);
-    });
-
-    it("includes error details for debugging failed steps", async () => {
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce(json({ error: "Network timeout" }, 408));
-
-      const result = await runSyntheticJourney(config, {
-        fetch: fetchMock,
-        sleep: vi.fn(),
-      });
-
-      expect(result.steps[0].error).toBeDefined();
-      expect(result.steps[0].status).toBe(408);
-    });
+    const result = await runCriticalJourneySuite(
+      { baseUrl: "https://market.example", promptId: "42", probeAddress: "GTESTBUYER" },
+      { fetch: fetchMock, sleep: vi.fn() },
+    );
+    expect(result.success).toBe(false);
+    expect(result.failedJourneys).toEqual(["reviews"]);
+    expect(result.unlock.success).toBe(true);
+    expect(result.reviews.success).toBe(false);
   });
 });

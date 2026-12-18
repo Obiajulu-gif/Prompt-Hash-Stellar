@@ -23,6 +23,7 @@ import MaintainerAccessGrant, {
   type MaintainerGrantScope,
 } from "../models/MaintainerAccessGrant";
 import { recordAuditEvent } from "./auditTrail";
+import { invalidatePermissionCaches } from "./permissionCacheInvalidation";
 
 export const MAINTAINER_GRANT_DEFAULT_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 export const MAINTAINER_GRANT_MIN_TTL_MS = 5 * 60 * 1000; // 5 minutes
@@ -307,6 +308,17 @@ export async function issueMaintainerGrant(
     throw err;
   }
 
+  await invalidatePermissionCaches({
+    changeType: "maintainer_grant_issued",
+    subject: validated.grantee,
+    grantId,
+    grantType: "maintainer",
+    actor: validated.approver,
+    callerType: "system",
+    reason: validated.reason,
+    requestId: context.requestId ?? null,
+  }).catch(() => undefined);
+
   return {
     grantId,
     grantee: validated.grantee,
@@ -371,6 +383,17 @@ export async function revokeMaintainerGrant(
     },
     { throwOnError: true },
   );
+
+  await invalidatePermissionCaches({
+    changeType: "maintainer_grant_revoked",
+    subject: grant.grantee,
+    grantId,
+    grantType: "maintainer",
+    actor: context.actor,
+    callerType: "system",
+    reason: `maintainer_grant_revoked:${grantId}`,
+    requestId: context.requestId ?? null,
+  }).catch(() => undefined);
 
   return { revoked: true, grantId };
 }

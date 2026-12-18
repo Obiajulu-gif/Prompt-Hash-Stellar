@@ -71,5 +71,12 @@ jobs:
       - name: Run synthetic journey regression tests
         run: npx vitest run src/tests/syntheticJourneyMonitor.test.ts
 
+      - name: Run rollback smoke, dispute evidence and rare-failure fixture tests
+        # #1400 #1402 #1403: migrations up/down/up on in-memory MongoDB, dispute
+        # evidence retries, and drift between seed fixtures and generators.
+        run: |
+          npx vitest run src/tests/releaseRollbackSmoke.test.ts src/tests/migrations.test.ts src/tests/ownershipDisputeEvidence.test.ts src/tests/rareFailureSeedFixtures.test.ts
+          npm run seed:rare-failures -- --check
+
       - name: Build backend
         run: npm run build
