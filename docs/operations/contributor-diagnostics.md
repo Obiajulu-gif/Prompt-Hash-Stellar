@@ -3,16 +3,18 @@
 One command verifies a local checkout: tooling, dependencies, environment config, authorization guards, seed/fixture data, and the external services the app assumes.
 
 ```bash
-yarn diagnose                 # full run, including network probes
-yarn diagnose --offline       # skip all network probes
-yarn diagnose --json          # machine-readable report
-yarn diagnose --strict        # warnings fail too (CI)
-yarn diagnose --fix           # safe fixes only (see below)
-yarn diagnose --verbose       # also list passing checks
-yarn diagnose --retries=2     # retry transient network probe failures up to n times
+yarn diagnose                         # full run, including network probes
+yarn diagnose --offline               # skip all network probes
+yarn diagnose --json                  # machine-readable report
+yarn diagnose --strict                # warnings fail too (CI)
+yarn diagnose --fix                   # safe fixes only (see below)
+yarn diagnose --fix --dry-run         # preview safe fixes without writing to disk
+yarn diagnose --verbose               # also list passing checks
+yarn diagnose --retries=2             # retry transient network probe failures (0..5)
+yarn diagnose --only=env,authorization # run only selected check groups
 ```
 
-Exit code is `0` when there are no failures, `1` otherwise. Secret values are never printed; only key names and reasons.
+Exit code is `0` when there are no failures, `1` when checks fail (or warn under `--strict`), and `2` on invalid CLI arguments (such as unknown flags, out-of-range `--retries`, or unknown `--only` groups). Secret values are never printed; only key names and reasons.
 
 `yarn check:setup` remains the fast pre-build gate. `yarn diagnose` is the deeper, contributor-facing superset.
 
@@ -40,9 +42,11 @@ Every warning/failure prints a `->` fix. The catalog lives in `FIXES` in `script
 | `points at TESTNET but PUBLIC_STELLAR_NETWORK is PUBLIC` | Half-migrated env switch | Switch all four network vars together |
 | `PUBLIC_UNLOCK_PUBLIC_KEY differs from UNLOCK_PUBLIC_KEY` | Keypair rotated on one side only; unlock verification fails for buyers | Align both; see `docs/secret-rotation.md` |
 | `secret(s) still use .env.example defaults` | Example secrets reused | Warning locally, **failure on PUBLIC network**. Generate unique secrets |
-| `Private key detected in public environment variable` | Sensitive secret key placed under a client-exposed variable | Remove private keys from `PUBLIC_*` and `VITE_*` variables |
+| `Private key detected in public environment variable` | Sensitive secret key, API key, or admin token placed under a client-exposed variable | Remove private keys/tokens from `PUBLIC_*` and `VITE_*` variables |
 | `does not meet cryptographic key format requirements` | Incomplete or corrupted base64/hex private key | Re-encode valid 32-byte private key |
-| `Soroban RPC unreachable` | Outage, VPN/firewall, 5s timeout | Retry, check status.stellar.org, or switch `PUBLIC_STELLAR_RPC_URL` |
+| `UNLOCK_PRIVATE_KEY matches UNLOCK_PUBLIC_KEY` | Public key accidentally pasted into private key slot | Regenerate distinct keypair; see `docs/secret-rotation.md` |
+| `Soroban RPC authorization failed` | Endpoint returned HTTP 401/403 (non-retryable) | Verify RPC/gateway API key or credentials before retrying |
+| `Soroban RPC unreachable` | Outage, VPN/firewall, 5s timeout | Retry (`--retries=2`), check status.stellar.org, or switch `PUBLIC_STELLAR_RPC_URL` |
 | `Horizon unreachable` | Warning only; balances degrade, purchases do not | Retry or switch Horizon URL |
 | `MongoDB unreachable` | Container not running | `docker compose up -d mongo` |
 | `preview seed script lost its production guardrail` | `seedPreview.mjs` edited/merged badly | Restore from git; never seed without the guardrail |

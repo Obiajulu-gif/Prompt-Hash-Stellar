@@ -4,9 +4,11 @@ import {
   AbuseReviewQueue,
   DEFAULT_RISK_THRESHOLDS,
   assessRisk,
+  buildRiskExplanation,
   degradedAssessment,
   effectiveDecision,
   evaluateOperation,
+  explainOperation,
   parseRiskMode,
   type OperationContext,
   type RecentActivity,
@@ -302,5 +304,67 @@ describe("evaluateOperation + review queue", () => {
     const out = evaluateOperation(ctx(), "enforce", { ledger: new AbuseActivityLedger(), queue });
     expect(out.action).toBe("allow");
     expect(queue.list()).toHaveLength(0);
+  });
+
+  it("flags queueDegraded when enqueueing throws while still enforcing the decision", () => {
+    const brokenQueue = new AbuseReviewQueue();
+    brokenQueue.enqueue = () => {
+      throw new Error("queue full");
+    };
+    const out = evaluateOperation(risky, "enforce", { ledger: hotLedger(), queue: brokenQueue });
+    expect(out.action).toBe("review");
+    expect(out.reviewId).toBeUndefined();
+    expect(out.queueDegraded).toBe(true);
+  });
+});
+
+describe("buildRiskExplanation & explainOperation (#1362)", () => {
+  it("computes per-signal attribution sorted by impact and flags corroboration caps", () => {
+    const single = assessRisk(ctx({ operation: "payout_request" }), newcomer, {
+      ...quiet,
+      operationsInWindow: 60,
+    });
+    const expSingle = buildRiskExplanation(single);
+    expect(expSingle.corroborationApplied).toBe(false);
+    expect(expSingle.factors).toHaveLength(1);
+    expect(expSingle.factors[0].sharePercent).toBe(100);
+    expect(expSingle.factors[0].weightedPoints).toBe(Math.round(single.signals[0].points * single.impactWeight));
+
+    const multiNoCritical = assessRisk(
+      ctx({ operation: "payout_request", amount: 900 }),
+      newcomer,
+      { ...quiet, operationsInWindow: 100, failedStreak: 20, distinctIpsInWindow: 30, sameTargetInWindow: 40 },
+    );
+    const expCapped = buildRiskExplanation(multiNoCritical);
+    expect(expCapped.decision).toBe("review");
+    expect(expCapped.corroborationApplied).toBe(true);
+    expect(expCapped.corroborationReason).toContain("critical signal");
+    expect(expCapped.factors[0].points).toBeGreaterThanOrEqual(expCapped.factors[1].points);
+  });
+
+  it("explainOperation is read-only and never mutates the ledger or review queue", () => {
+    const ledger = new AbuseActivityLedger();
+    for (let i = 0; i < 25; i++) {
+      ledger.record(ctx({ operation: "payout_request", now: NOW + i, ip: `1.1.1.${i}` }), false);
+    }
+    const queue = new AbuseReviewQueue();
+    const res = explainOperation(ctx({ operation: "payout_request", amount: 900, now: NOW + 100 }), { ledger, queue });
+    expect(res.degraded).toBe(false);
+    expect(res.retryable).toBe(false);
+    expect(res.explanation.decision).toBe("review");
+    expect(res.explanation.factors.length).toBeGreaterThanOrEqual(2);
+    expect(queue.list()).toHaveLength(0);
+  });
+
+  it("explainOperation degrades safely and marks retryable when the ledger fails", () => {
+    const broken = new AbuseActivityLedger();
+    broken.history = () => {
+      throw new Error("transient store timeout");
+    };
+    const res = explainOperation(ctx({ operation: "payout_request" }), { ledger: broken });
+    expect(res.degraded).toBe(true);
+    expect(res.retryable).toBe(true);
+    expect(res.explanation.degraded).toBe(true);
+    expect(res.explanation.decision).toBe("step_up");
   });
 });

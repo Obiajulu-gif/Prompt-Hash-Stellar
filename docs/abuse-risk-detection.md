@@ -112,12 +112,16 @@ by `server/src/tests/abuseRiskAuditPersistence.test.ts`.
 Admin tokens need `abuse-risk:read` / `abuse-risk:write`.
 
 - `GET  /api/admin/abuse-risk/reviews?status=pending` – highest score first.
+- `GET  /api/admin/abuse-risk/reviews/:id` – inspect one review item along with its structured `explanation` (`factors` sorted by impact, `weightedPoints`, `sharePercent`, `corroborationApplied`, `corroborationReason`, and active `thresholds`).
+- `POST /api/admin/abuse-risk/explain` `{ operation, wallet, target?, counterparty?, amount?, ip? }` – pure read-only dry-run scoring (`abuse-risk:read`). Never mutates the activity ledger or enqueues a review item; safe to retry. If the ledger is unavailable, returns `degraded: true, retryable: true` with fail-closed (`step_up`) or fail-open (`allow`) guidance.
 - `POST /api/admin/abuse-risk/reviews/:id/resolve` `{ decision, note }` –
   `approved` releases **one** retry of exactly that subject+operation+target
   (status becomes `consumed`); `rejected` keeps holding it. Resolved items
   cannot be re-resolved.
 - `POST /api/admin/abuse-risk/subjects/reset` `{ wallet }` – clears a
   wallet's velocity/history counters after a confirmed false positive.
+
+Every non-allow guard response (`step_up`, `review`, `block`) also includes the structured `explanation` object from `buildRiskExplanation(assessment)` alongside `riskScore`, `summary`, `reasons`, and `remedy`.
 
 ## Edge cases and failure modes
 
