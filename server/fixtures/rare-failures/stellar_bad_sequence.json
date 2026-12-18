@@ -1,0 +1,39 @@
+{
+  "scenarioType": "stellar_bad_sequence",
+  "seed": 1403,
+  "fixture": {
+    "fixtureId": "fx_bad_seq_1403",
+    "scenarioType": "stellar_bad_sequence",
+    "seed": 1403,
+    "description": "Concurrent client submissions trigger tx_bad_seq; recovery queries Horizon to refresh sequence and re-submits.",
+    "initialState": {
+      "sourceAccount": "GA2C5RFPE6GCKMY3US5PAB6UZLKIGAHWKXX2GNOEDVLQC5WWXBXRXG2V",
+      "cachedSequence": "100008131",
+      "actualNetworkSequence": "100008133"
+    },
+    "simulatedFault": {
+      "step": "submitTransaction",
+      "errorCode": "tx_bad_seq",
+      "errorDetails": {
+        "resultXdrCode": "tx_bad_seq"
+      },
+      "canRetry": true,
+      "maxAttempts": 2
+    },
+    "expectedRecovery": {
+      "action": "RESYNC",
+      "compensationSteps": [
+        "fetch_account_sequence_from_network",
+        "rebuild_transaction_with_incremented_sequence",
+        "re_sign_transaction",
+        "re_submit_transaction"
+      ],
+      "expectedState": {
+        "resyncedSequence": "100008134",
+        "txCommitted": true,
+        "resyncAttempts": 1
+      }
+    },
+    "fingerprint": "30585d4e1e780651b9ae31eefb4e6ae1dab1afae01f04676795308e23e7ab850"
+  }
+}
