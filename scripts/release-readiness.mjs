@@ -21,6 +21,9 @@
  * `yarn --cwd server db:rollback` or feature-flag disable).
  */
 
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
 export function checkMigrationPlan(migrations) {
   const failures = [];
   for (const m of migrations ?? []) {
@@ -32,8 +35,17 @@ export function checkMigrationPlan(migrations) {
 
 export function checkSmokeResults(layers) {
   const failures = [];
-  for (const [name, result] of Object.entries(layers ?? {})) {
-    if (result !== "pass") failures.push(`${name}: ${result}`);
+  const entries = Object.entries(layers ?? {});
+  if (entries.length === 0) {
+    failures.push("smoke: no smoke layer results provided");
+    return { pass: false, failures };
+  }
+  for (const [name, result] of entries) {
+    if (result === "retryable" || result === "timeout") {
+      failures.push(`${name}: ${result} (retryable)`);
+    } else if (result !== "pass") {
+      failures.push(`${name}: ${result}`);
+    }
   }
   return { pass: failures.length === 0, failures };
 }
@@ -104,7 +116,7 @@ export function runSelfTest() {
   return { success: results.every((r) => r.ok), results };
 }
 
-const isCli = process.argv[1] && import.meta.url.endsWith(process.argv[1].split("/").pop());
+const isCli = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isCli) {
   const json = process.argv.includes("--json");
   const { success, results } = runSelfTest();

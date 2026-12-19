@@ -234,18 +234,46 @@ jobs:
             npm run build
           fi
 
+  # ── Off-chain ops tooling: rollback (#1351) + ownership transfer (#1350) ──
+  scripts:
+    name: Scripts (ops verification)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Rollback self-check (normal/failure/retry/authorization)
+        run: node scripts/deployment-rollback.mjs self-check
+
+      - name: Rollback test suite
+        run: node --test scripts/deployment-rollback.test.mjs
+
+      - name: Ownership transfer self-check (normal/failure/retry/authorization)
+        run: node scripts/ownership-transfer-verify.mjs self-check
+
+      - name: Ownership transfer test suite
+        run: node --test scripts/ownership-transfer-verify.test.mjs
+
   # ── Gate: all jobs must pass ──────────────────────────────────────────────
   ci-gate:
     name: CI Gate
     runs-on: ubuntu-latest
-    needs: [contracts, frontend, api]
+    needs: [contracts, frontend, api, scripts]
     if: always()
     steps:
       - name: All jobs passed
         run: |
           if [[ "${{ needs.contracts.result }}" != "success" || \
                 "${{ needs.frontend.result }}" != "success" || \
-                "${{ needs.api.result }}" != "success" ]]; then
+                "${{ needs.api.result }}" != "success" || \
+                "${{ needs.scripts.result }}" != "success" ]]; then
             echo "One or more CI jobs failed."
             exit 1
           fi

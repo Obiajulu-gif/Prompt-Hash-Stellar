@@ -112,3 +112,130 @@ npx vitest run src/tests/deduplication.test.ts
 The suite covers concurrent reservation, duplicate completion, failure and
 immediate retry, stale-lease recovery, explicit release, cross-source scoping,
 notification concurrency, error propagation, and the admin authorization chain.
+
+## Notification delivery receipts (#1344)
+
+Deduplication answers "was this event persisted once?". A **delivery receipt**
+answers the follow-up: "was that notification actually *delivered* on each
+channel it was routed to, and if not, can it be retried?".
+
+Receipts live in `notificationdeliveryreceipts`, one row per
+`(notificationId, channel)`. The unique index on that pair is the insert-first
+dedupe guard, so concurrent opens collapse to a single row exactly like the
+notification itself.
+
+| Channel | Transport | Status on open | Terminal states |
+| --- | --- | --- | --- |
+| `in_app` | No-op confirmation (the durable `Notification` row *is* the delivery) | `delivered` | `delivered` |
+| `email` | Registered email dispatcher | `pending` | `delivered` / `failed` |
+| `webhook` | Registered webhook transport | `pending` | `delivered` / `failed` |
+
+Lifecycle (`status`):
+
+- `pending` — receipt opened, channel dispatch not yet attempted.
+- `delivered` — the channel accepted the delivery; `deliveredAt` is stamped.
+- `failed` — last attempt failed; `attempts` is incremented, `lastError` holds a
+  bounded message (≤ 500 chars, no payload data), and `nextRetryAt` is set while
+  `attempts < maxAttempts` (default 3) and `null` once exhausted.
+
+### Producers
+
+`deliverNotification` (routing) opens receipts for every channel the plan
+enabled, via `openDeliveryReceiptsForNotification`:
+
+- `in_app` is recorded `delivered` immediately, because persisting the
+  `Notification` row already completes in-app delivery.
+- `email` is left `pending`; the email dispatcher advances it by calling
+  `recordDeliveryOutcome`.
+
+Opening is **idempotent and best-effort**: replaying the same logical event
+returns the existing receipts untouched (so `attempts` never inflates), and a
+receipt-write failure is swallowed rather than blocking or rolling back the
+notification — the same containment rule the routing service already applies to
+preferences and audit writes.
+
+### Retry
+
+Only a `failed` receipt under its attempt ceiling is retryable
+(`canRetryDelivery`). `retryDeliveryReceipt` runs the channel's registered
+transport and records the outcome; the admin route maps skips to HTTP statuses
+instead of throwing:
+
+| Outcome | HTTP | `code` |
+| --- | --- | --- |
+| Retry attempted | `200` | — (`delivered: true/false`) |
+| Unknown receipt | `404` | — |
+| No transport for the channel | `422` | `NO_DELIVERY_TRANSPORT` |
+| Delivered / `pending` / attempts exhausted | `409` | `DELIVERY_NOT_RETRYABLE` (`reason`) |
+
+### Edge cases
+
+| Situation | Behavior |
+| --- | --- |
+| Same `(notificationId, channel)` opened twice | Unique index collapses them; second open returns the existing row (`created: false`). |
+| Duplicate notification event (same `dedupeKey`) | Receipts already exist; re-open returns them and `attempts` is unchanged. |
+| In-app delivery | Marked `delivered` at creation, `attempts: 1`. |
+| Email/webhook dispatch fails | Receipt `failed`, `attempts` incremented, `nextRetryAt` scheduled. |
+| Retry succeeds | Receipt `delivered`, `deliveredAt` stamped, `nextRetryAt` cleared. |
+| Retry fails | Remains `failed` with a higher `attempts`; `nextRetryAt` becomes `null` once exhausted. |
+| Retry on a delivered receipt | No transport is run; `already_delivered` (`409`). |
+| Retry on a `pending` receipt | Refused (`not_failed`, `409`) — nothing has failed yet. |
+| No transport registered for the channel | `422`; nothing is mutated, so the operator can register a transport and retry. |
+| Receipt store unavailable during delivery | Open/outcome is best-effort; the notification is still persisted and delivered in-app. |
+| Unknown channel at open | Rejected (`DeliveryReceiptInputError`) before any write. |
+
+### Recovery
+
+Inspect receipts with an admin token carrying `notification:read`:
+
+```http
+GET /api/notifications/receipts?status=failed&limit=50
+GET /api/notifications/receipts?channel=email&wallet=G...
+GET /api/notifications/receipts?notificationId=<id>
+```
+
+Rows expose `status`, `channel`, `attempts`, `maxAttempts`, `lastError`,
+`deliveredAt`, and `nextRetryAt`. Retry a failed receipt with
+`notification:write` and an `Idempotency-Key`:
+
+```http
+POST /api/notifications/receipts/<receiptId>/retry
+Idempotency-Key: receipt-retry-2026-12-17-1
+```
+
+The retry is audited as `notification_delivery_retried` (`success` when a retry
+ran, `blocked` when it was skipped) with the operator subject and receipt id.
+Recovery order:
+
+1. Fix the underlying cause (SMTP/receiver outage, bad transport).
+2. Ensure the channel has a transport registered (otherwise configure it; a
+   `422` mutates nothing).
+3. Retry the failed receipt; repeat while `attempts < maxAttempts`.
+
+### Migration and rollback
+
+- Migration `009_notification_delivery_receipts` creates the unique
+  `(notificationId, channel)` index plus the `(status, nextRetryAt)` and
+  `(recipientWallet, createdAt)` query indexes. It is additive — no existing
+  collection is read or rewritten — and the unique build aborts (rather than
+  auto-deleting) if duplicate rows already exist, so a dirty collection is
+  reconciled by an operator.
+- `down()` drops exactly the three indexes it created and tolerates missing
+  ones, so an index-only rollback is fully reversible and lossless.
+- The feature introduces a new collection and additive admin endpoints; no
+  existing request or response contract changes. A code rollback simply stops
+  producing receipts; the collection can be dropped afterwards with no impact
+  on notifications.
+
+### Verification
+
+```bash
+cd server
+npx vitest run src/tests/notificationDeliveryReceipts.test.ts
+```
+
+The suite covers open/idempotency, success and failure outcomes, retry success
+and failure, every skip reason, attempt exhaustion, list filters, the retention
+migration, and the admin authorization chain (`401`/`503`, scope separation,
+and `404`/`409`/`422`/`200` retry outcomes).
+

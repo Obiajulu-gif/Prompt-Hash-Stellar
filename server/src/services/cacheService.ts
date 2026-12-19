@@ -20,8 +20,10 @@ const localCache = new BoundedCache<string>({
 
 // Authorization decisions fail closed when Redis is unavailable. A local copy
 // could miss an invalidation published by another replica and must not grant access.
+const FAIL_CLOSED_CACHE_PREFIXES = ["entitlement:", "permission:", "grant:"] as const;
+
 function canUseLocalFallback(key: string): boolean {
-  return !key.startsWith("entitlement:");
+  return !FAIL_CLOSED_CACHE_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
 
 export async function getClient(): Promise<RedisClientType | null> {
@@ -194,8 +196,58 @@ export async function cacheDel(...keys: string[]): Promise<void> {
   }
 }
 
+export async function cacheDelStrict(...keys: string[]): Promise<number> {
+  if (!keys || keys.length === 0) return 0;
+  for (const key of keys) localCache.invalidate(key);
+  const c = await getClient();
+  if (!c) return keys.length;
+  const deleted = await c.del(keys);
+  return typeof deleted === "number" ? deleted : keys.length;
+}
+
+export async function cacheDelPatternStrict(pattern: string): Promise<number> {
+  const escaped = pattern
+    .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*/g, ".*");
+  const matcher = new RegExp(`^${escaped}$`);
+  let removed = localCache.invalidateWhere((key) => matcher.test(key));
+  const c = await getClient();
+  if (!c) return removed;
+
+  const clientWithScan = c as RedisClientType & {
+    scanIterator?: (options: { MATCH: string; COUNT?: number }) => AsyncIterable<string | string[]>;
+  };
+  if (typeof clientWithScan.scanIterator === "function") {
+    const batch: string[] = [];
+    for await (const entry of clientWithScan.scanIterator({ MATCH: pattern, COUNT: 100 })) {
+      if (Array.isArray(entry)) {
+        batch.push(...entry);
+      } else if (typeof entry === "string") {
+        batch.push(entry);
+      }
+      if (batch.length >= 100) {
+        const deleted = await c.del(batch.splice(0, batch.length));
+        removed += typeof deleted === "number" ? deleted : 0;
+      }
+    }
+    if (batch.length > 0) {
+      const deleted = await c.del(batch);
+      removed += typeof deleted === "number" ? deleted : 0;
+    }
+    return removed;
+  }
+
+  const keys = await c.keys(pattern);
+  if (keys.length > 0) {
+    const deleted = await c.del(keys);
+    removed += typeof deleted === "number" ? deleted : keys.length;
+  }
+  return removed;
+}
+
 export async function cacheDelPattern(pattern: string): Promise<void> {
   try {
+ feat/bilal-1356-1357-1359-1360
     const matcher = globToRegex(pattern);
     localCache.invalidateWhere((key) => matcher.test(key));
     const c = await getClient();
@@ -204,6 +256,9 @@ export async function cacheDelPattern(pattern: string): Promise<void> {
     if (keys.length > 0) {
       await c.del(keys);
     }
+
+    await cacheDelPatternStrict(pattern);
+ main
   } catch (err) {
     logger.debug("Cache delete pattern failed", {
       action: "cacheDelPattern",
@@ -398,8 +453,20 @@ export const CACHE_KEYS = {
   searchSuggestions: (query: string) => `search:suggestions:${query}`,
   searchResults: (filterKey: string) => `search:signals:${filterKey}`,
   entitlementDecision: (promptId: string, walletAddress: string) =>
-    `entitlement:${promptId}:${walletAddress}`,
+    `entitlement:${promptId}:${walletAddress.toLowerCase()}`,
   entitlementDecisionPattern: (promptId: string) => `entitlement:${promptId}:*`,
+  entitlementUserPattern: (walletAddress: string) =>
+    `entitlement:*:${walletAddress.toLowerCase()}`,
+  permissionDecision: (subject: string, resource: string, action = "*") =>
+    `permission:${subject.toLowerCase()}:${resource}:${action}`,
+  subjectPermissionsPattern: (subject: string) =>
+    `permission:${subject.toLowerCase()}:*`,
+  resourcePermissionsPattern: (resource: string) =>
+    `permission:*:${resource}:*`,
+  grantDecision: (grantType: string, grantId: string) =>
+    `grant:${grantType}:${grantId}`,
+  grantSubjectPattern: (subject: string) =>
+    `grant:*:subject:${subject.toLowerCase()}:*`,
 };
 
 /**

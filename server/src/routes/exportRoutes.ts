@@ -15,6 +15,7 @@ import {
   mayDownloadExport,
   type ExportScope,
 } from "../services/exportService";
+import { ExportFieldAuthError } from "../services/exportFieldAuth";
 import { ExportRecord } from "../models/ExportRecord";
 
 export const exportRouter = Router();
@@ -89,9 +90,11 @@ exportRouter.post(
       const {
         userId,
         scope = "prompt",
+        fields,
       } = req.body as {
         userId?: string;
         scope?: ExportScope;
+        fields?: string[];
       };
 
       // Determine the target user
@@ -130,6 +133,8 @@ exportRouter.post(
           transferId: req.body.transferId,
           signal: responseAbortSignal(res),
           onStarted: (id) => res.setHeader("X-Transfer-Id", id),
+          ...(fields !== undefined ? { requestedFields: fields } : {}),
+          ...(req.admin?.scope ? { scopes: req.admin.scope } : {}),
         },
       );
 
@@ -146,6 +151,13 @@ exportRouter.post(
       });
     } catch (err: any) {
       console.error("Failed to initiate export:", err);
+      if (err instanceof ExportFieldAuthError) {
+        return res.status(err.status).json({
+          error: err.message,
+          code: err.code,
+          deniedFields: err.deniedFields,
+        });
+      }
       if (
         err instanceof TransferError ||
         err.status === 400 ||
@@ -215,17 +227,34 @@ exportRouter.get(
         });
       }
 
-      if (!mayDownloadExport(exportRecord, requestingUserId)) {
+      const downloadAuthOpts = req.admin?.scope ? { scopes: req.admin.scope } : undefined;
+      if (!mayDownloadExport(exportRecord, requestingUserId, downloadAuthOpts)) {
         return res.status(403).json({ error: "Not authorized to view this export" });
       }
 
       // Export is completed - check integrity checksum if available
       if (exportRecord.integrityChecksum && exportRecord.metadata) {
-        const records = await collectExportRecords(
-          String(exportRecord.userId),
-          exportRecord.scope,
-          exportRecord.auditTrail?.performedBy === String(exportRecord.userId),
-        );
+        const storedFields = exportRecord.metadata?.authorizedFields;
+        const fieldOpts =
+          storedFields || req.admin?.scope
+            ? {
+                ...(storedFields ? { requestedFields: storedFields } : {}),
+                ...(req.admin?.scope ? { scopes: req.admin.scope } : {}),
+              }
+            : undefined;
+        const records = fieldOpts
+          ? await collectExportRecords(
+              String(exportRecord.userId),
+              exportRecord.scope,
+              exportRecord.auditTrail?.performedBy === String(exportRecord.userId),
+              undefined,
+              fieldOpts,
+            )
+          : await collectExportRecords(
+              String(exportRecord.userId),
+              exportRecord.scope,
+              exportRecord.auditTrail?.performedBy === String(exportRecord.userId),
+            );
         const checksumValid = verifyExportChecksum(
           records,
           exportRecord.integrityChecksum,
@@ -269,7 +298,8 @@ exportRouter.get(
       const record = await ExportRecord.findById(req.params.exportId).lean();
       if (!record) return res.status(404).json({ error: "Export record not found" });
       const requester = req.admin?.sub ?? "";
-      if (!mayDownloadExport(record, requester)) {
+      const downloadAuthOpts = req.admin?.scope ? { scopes: req.admin.scope } : undefined;
+      if (!mayDownloadExport(record, requester, downloadAuthOpts)) {
         return res.status(403).json({ error: "Not authorized to download this export" });
       }
       if (record.expiresAt <= new Date()) return res.status(410).json({ error: "Export expired" });
@@ -277,7 +307,23 @@ exportRouter.get(
         return res.status(409).json({ error: "Export is not ready to download" });
       }
       const owner = String(record.userId);
-      const records = await collectExportRecords(owner, record.scope, record.auditTrail?.performedBy === owner);
+      const storedFields = record.metadata?.authorizedFields;
+      const fieldOpts =
+        storedFields || req.admin?.scope
+          ? {
+              ...(storedFields ? { requestedFields: storedFields } : {}),
+              ...(req.admin?.scope ? { scopes: req.admin.scope } : {}),
+            }
+          : undefined;
+      const records = fieldOpts
+        ? await collectExportRecords(
+            owner,
+            record.scope,
+            record.auditTrail?.performedBy === owner,
+            undefined,
+            fieldOpts,
+          )
+        : await collectExportRecords(owner, record.scope, record.auditTrail?.performedBy === owner);
       if (!verifyExportChecksum(records, record.integrityChecksum)) {
         return res.status(409).json({ error: "Export data changed. Create a new export and retry." });
       }

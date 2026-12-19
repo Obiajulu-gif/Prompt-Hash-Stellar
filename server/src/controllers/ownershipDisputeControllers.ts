@@ -12,6 +12,7 @@ import {
   MAX_EVIDENCE_ITEMS,
   checkDisputeEligibility,
   checkDisputeTransition,
+  isDuplicateEvidence,
   toDisputeView,
   validateDisputeReason,
   validateEvidence,
@@ -127,29 +128,35 @@ export const AddOwnershipDisputeEvidence = async (req: Request, res: Response): 
   if (!role) return res.status(403).json({ error: "Only a party to this transfer can add evidence." });
   if (dispute.status !== "open") return res.status(409).json({ error: `Dispute is already ${dispute.status}.` });
 
-  const evidence = validateEvidence(
-    { note: req.body?.note, evidenceUrl: req.body?.evidenceUrl },
-    dispute.evidence.length,
-  );
+  // Validate the shape first (count 0), so a retry is recognised even when the
+  // dispute is already at its item cap.
+  const evidence = validateEvidence({ note: req.body?.note, evidenceUrl: req.body?.evidenceUrl }, 0);
   if (!evidence.ok) return res.status(evidence.status).json({ error: evidence.error });
+  const item = { wallet, note: evidence.note, evidenceUrl: evidence.evidenceUrl };
 
-  // The filter re-checks the state and the item cap, so evidence cannot land
-  // after a resolution or past the limit.
+  const replay = () => res.status(200).json({ ...toDisputeView(dispute as DisputeRecordLike, "party"), replayed: true });
+  if (isDuplicateEvidence(dispute.evidence, item)) return replay();
+  if (dispute.evidence.length >= MAX_EVIDENCE_ITEMS) {
+    return res.status(409).json({ error: `This dispute already holds ${MAX_EVIDENCE_ITEMS} evidence items.` });
+  }
+
+  // The filter re-checks the state, the item cap and the duplicate, so
+  // evidence cannot land after a resolution, past the limit, or twice when two
+  // retries race.
   const written = await OwnershipTransferDispute.updateOne(
-    { _id: dispute._id, status: "open", [`evidence.${MAX_EVIDENCE_ITEMS - 1}`]: { $exists: false } },
     {
-      $push: {
-        evidence: {
-          wallet,
-          role,
-          note: evidence.note,
-          evidenceUrl: evidence.evidenceUrl,
-          submittedAt: new Date(),
-        },
-      },
+      _id: dispute._id,
+      status: "open",
+      [`evidence.${MAX_EVIDENCE_ITEMS - 1}`]: { $exists: false },
+      evidence: { $not: { $elemMatch: item } },
     },
+    { $push: { evidence: { ...item, role, submittedAt: new Date() } } },
   );
   if (written.modifiedCount === 0) {
+    const current = await loadDispute(String(dispute._id));
+    if (current && isDuplicateEvidence(current.evidence, item)) {
+      return res.status(200).json({ ...toDisputeView(current as DisputeRecordLike, "party"), replayed: true });
+    }
     return res.status(409).json({ error: "The dispute was resolved or has reached its evidence limit." });
   }
 
