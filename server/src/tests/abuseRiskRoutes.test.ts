@@ -324,3 +324,61 @@ describe("POST /subjects/reset", () => {
     expect(res.status).toBe(200);
   });
 });
+
+describe("GET /reviews/:id and POST /explain (#1362)", () => {
+  it("returns a single review item with structured explanation for authorized admins", async () => {
+    const reviewId = seedReview();
+    const res = await fetch(`${base}/reviews/${reviewId}`, READ_ONLY);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { item: any; explanation: any };
+    expect(body.item.id).toBe(reviewId);
+    expect(body.explanation.decision).toBe("review");
+    expect(body.explanation.factors.length).toBeGreaterThan(0);
+    expect(typeof body.explanation.factors[0].sharePercent).toBe("number");
+  });
+
+  it("returns 404 for unknown review id and 401 without abuse-risk:read", async () => {
+    const unauth = await fetch(`${base}/reviews/risk_missing`);
+    expect(unauth.status).toBe(401);
+
+    const missing = await fetch(`${base}/reviews/risk_missing`, READ_ONLY);
+    expect(missing.status).toBe(404);
+  });
+
+  it("POST /explain scores read-only without enqueueing reviews and enforces auth + validation", async () => {
+    heat();
+
+    const unauth = await fetch(`${base}/explain`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ operation: "payout_request", wallet: WALLET }),
+    });
+    expect(unauth.status).toBe(401);
+
+    const badOp = await fetch(`${base}/explain`, {
+      method: "POST",
+      headers: { ...READ_ONLY.headers, "content-type": "application/json" },
+      body: JSON.stringify({ operation: "invalid_op", wallet: WALLET }),
+    });
+    expect(badOp.status).toBe(400);
+
+    const ok = await fetch(`${base}/explain`, {
+      method: "POST",
+      headers: { ...READ_ONLY.headers, "content-type": "application/json" },
+      body: JSON.stringify({
+        operation: "payout_request",
+        wallet: WALLET,
+        target: "t",
+        amount: 900,
+      }),
+    });
+    expect(ok.status).toBe(200);
+    const body = (await ok.json()) as { assessment: any; explanation: any; degraded: boolean; retryable: boolean };
+    expect(body.degraded).toBe(false);
+    expect(body.retryable).toBe(false);
+    expect(body.explanation.decision).toBe("review");
+    expect(body.explanation.factors.length).toBeGreaterThanOrEqual(2);
+    // Dry-run explain must not enqueue anything in the review queue.
+    expect(abuseReviewQueue.list()).toHaveLength(0);
+  });
+});

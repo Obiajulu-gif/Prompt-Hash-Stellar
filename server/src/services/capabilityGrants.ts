@@ -32,6 +32,7 @@
 
 import { createHash, randomBytes, randomUUID } from "crypto";
 import { logger } from "./structuredLogger";
+import { invalidatePermissionCaches } from "./permissionCacheInvalidation";
 
 /** Actions a capability grant may authorize. Keep this list explicit. */
 export const CAPABILITY_ACTIONS = [
@@ -514,6 +515,17 @@ export function revokeCapabilityGrant(
     revokedBy: record.revokedBy,
     requestId: context.requestId ?? undefined,
   });
+  void invalidatePermissionCaches({
+    changeType: "capability_revoked",
+    subject: record.subject,
+    resource: record.resource,
+    grantId,
+    grantType: "capability",
+    actor: record.revokedBy,
+    callerType: "system",
+    reason: `capability_grant_revoked:${grantId}`,
+    requestId: context.requestId ?? null,
+  }).catch(() => undefined);
   return { revoked: true, grantId };
 }
 

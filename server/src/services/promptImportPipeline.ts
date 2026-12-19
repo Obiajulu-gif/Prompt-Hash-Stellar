@@ -67,6 +67,10 @@ export interface StoredImportedPrompt {
   origin: "created" | "updated";
   /** Snapshot before this import wrote the row, for rollback. */
   previousRecord: StoredImportedPrompt | null;
+  /** SHA-256 link to the preceding accepted record in this import. */
+  previousProvenanceHash?: string;
+  /** SHA-256 digest binding this imported row to its import and predecessor. */
+  provenanceHash?: string;
   row: PromptImportRow;
 }
 
@@ -84,11 +88,26 @@ export interface ImportReceiptRow {
   importId: string;
 }
 
+export interface ImportProvenanceEntry {
+  rowRef: string;
+  externalId: string;
+  action: "created" | "updated";
+  contentHash: string;
+  previousHash: string;
+  hash: string;
+}
+
 export interface ImportReceipt {
   importId: string;
   previewId: string;
   committedAt: string;
   receiptHash: string;
+  /** Ordered, tamper-evident SHA-256 chain for accepted imported rows. */
+  provenance: {
+    algorithm: "sha256-chain-v1";
+    rootHash: string;
+    records: ImportProvenanceEntry[];
+  };
   rows: ImportReceiptRow[];
   quarantined: QuarantinedRow[];
 }
@@ -216,13 +235,68 @@ function canonicalReceipt(input: {
   previewId: string;
   rows: ImportReceiptRow[];
   quarantined: QuarantinedRow[];
+  provenanceRootHash?: string;
 }): string {
   return JSON.stringify({
     importId: input.importId,
     previewId: input.previewId,
     rows: input.rows,
     quarantined: input.quarantined,
+    ...(input.provenanceRootHash
+      ? { provenanceRootHash: input.provenanceRootHash }
+      : {}),
   });
+}
+
+const PROVENANCE_GENESIS = "0".repeat(64);
+
+function provenanceEntryHash(
+  input: Omit<ImportProvenanceEntry, "hash"> & { importId: string },
+): string {
+  return sha256(JSON.stringify({
+    version: 1,
+    importId: input.importId,
+    rowRef: input.rowRef,
+    externalId: input.externalId,
+    action: input.action,
+    contentHash: input.contentHash,
+    previousHash: input.previousHash,
+  }));
+}
+
+/**
+ * Verify the receipt digest and every link in its ordered provenance chain.
+ * This detects content, ordering, predecessor, and receipt tampering. For
+ * authenticity across a hostile database rewrite, retain the root hash in an
+ * independently controlled audit log or sign it with an externally managed key.
+ */
+export function verifyImportReceipt(receipt: ImportReceipt): boolean {
+  if (
+    receipt.provenance?.algorithm !== "sha256-chain-v1" ||
+    !Array.isArray(receipt.provenance.records) ||
+    !/^[a-f0-9]{64}$/.test(receipt.provenance.rootHash)
+  ) return false;
+
+  let previousHash = PROVENANCE_GENESIS;
+  for (const entry of receipt.provenance.records) {
+    if (
+      !/^[a-f0-9]{64}$/.test(entry.contentHash) ||
+      entry.previousHash !== previousHash ||
+      !/^[a-f0-9]{64}$/.test(entry.hash)
+    ) return false;
+    const expected = provenanceEntryHash({ ...entry, importId: receipt.importId });
+    if (expected !== entry.hash) return false;
+    previousHash = entry.hash;
+  }
+
+  if (receipt.provenance.rootHash !== previousHash) return false;
+  return receipt.receiptHash === sha256(canonicalReceipt({
+    importId: receipt.importId,
+    previewId: receipt.previewId,
+    rows: receipt.rows,
+    quarantined: receipt.quarantined,
+    provenanceRootHash: receipt.provenance.rootHash,
+  }));
 }
 
 interface PlannedRow {
@@ -286,6 +360,8 @@ export async function commitPromptImport(
 
   const importId = preview.previewId;
   const receiptRows: ImportReceiptRow[] = [];
+  const provenanceRecords: ImportProvenanceEntry[] = [];
+  let previousHash = PROVENANCE_GENESIS;
 
   for (const planned of accepted) {
     const row = planned.row;
@@ -294,8 +370,22 @@ export async function commitPromptImport(
     const current = await store.get(externalId);
 
     if (current && current.importId === importId) {
-      // Already written by a previous attempt of this same import — do not
-      // duplicate the write and preserve the original receipt identity.
+      // Already written by a previous attempt of this same import — reuse its
+      // immutable digest so a retry reproduces the same chain and receipt.
+      const contentHash = sha256(JSON.stringify(current.row));
+      const entry: ImportProvenanceEntry = {
+        rowRef: current.rowRef,
+        externalId,
+        action: current.origin,
+        contentHash,
+        previousHash: current.previousProvenanceHash ?? previousHash,
+        hash: current.provenanceHash ?? "",
+      };
+      if (!entry.hash) {
+        entry.hash = provenanceEntryHash({ ...entry, importId });
+      }
+      provenanceRecords.push(entry);
+      previousHash = entry.hash;
       receiptRows.push({
         action: current.origin,
         externalId,
@@ -306,6 +396,18 @@ export async function commitPromptImport(
     }
 
     const origin: "created" | "updated" = current ? "updated" : "created";
+    const contentHash = sha256(JSON.stringify(row));
+    const entryBase = {
+      rowRef,
+      externalId,
+      action: origin,
+      contentHash,
+      previousHash,
+    };
+    const entry: ImportProvenanceEntry = {
+      ...entryBase,
+      hash: provenanceEntryHash({ ...entryBase, importId }),
+    };
     const record: StoredImportedPrompt = {
       externalId,
       creatorWallet: row.creatorWallet!,
@@ -313,9 +415,13 @@ export async function commitPromptImport(
       rowRef,
       origin,
       previousRecord: current ?? null,
+      previousProvenanceHash: previousHash,
+      provenanceHash: entry.hash,
       row: { ...row },
     };
     await store.put(record);
+    provenanceRecords.push(entry);
+    previousHash = entry.hash;
     receiptRows.push({ action: origin, externalId, rowRef, importId });
   }
 
@@ -327,9 +433,18 @@ export async function commitPromptImport(
     quarantined: preview.quarantined,
   };
 
+  const provenance = {
+    algorithm: "sha256-chain-v1" as const,
+    rootHash: previousHash,
+    records: provenanceRecords,
+  };
   return {
     ...receiptBase,
-    receiptHash: sha256(canonicalReceipt(receiptBase)),
+    provenance,
+    receiptHash: sha256(canonicalReceipt({
+      ...receiptBase,
+      provenanceRootHash: provenance.rootHash,
+    })),
   };
 }
 

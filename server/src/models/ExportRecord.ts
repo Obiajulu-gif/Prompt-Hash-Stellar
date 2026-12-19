@@ -14,6 +14,8 @@ export interface IExportRecord extends Document {
     recordCount: number;
     includeWalletHashes: boolean;
     includeHistory: boolean;
+    authorizedFields?: string[];
+    fieldPolicyVersion?: string;
   };
   auditTrail: {
     action: string;
@@ -94,6 +96,14 @@ const exportSchema = new Schema(
       includeHistory: {
         type: Boolean,
         default: false,
+      },
+      authorizedFields: {
+        type: [String],
+        default: undefined,
+      },
+      fieldPolicyVersion: {
+        type: String,
+        default: undefined,
       },
     },
     auditTrail: {

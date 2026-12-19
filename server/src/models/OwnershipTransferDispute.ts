@@ -36,9 +36,11 @@ const ownershipTransferDisputeSchema = new mongoose.Schema(
   { timestamps: { createdAt: true, updatedAt: false } },
 );
 
+// Named explicitly: unnamed, it collides with the plain `transferId_1` index
+// from `index: true` above and MongoDB refuses to build it (#1403).
 ownershipTransferDisputeSchema.index(
   { transferId: 1 },
-  { unique: true, partialFilterExpression: { status: "open" } },
+  { name: "transferId_open_unique", unique: true, partialFilterExpression: { status: "open" } },
 );
 
 const OwnershipTransferDispute =

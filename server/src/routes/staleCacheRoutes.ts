@@ -1,6 +1,12 @@
 import express from "express";
 import { detectStaleCache, buildPromptSourceVersions } from "../services/staleCacheService";
-import { requireAdminScope } from "../middleware/adminAuth";
+import {
+  reconcileSourceAndCache,
+  CacheReconciliationError,
+  CACHE_RECONCILE_WRITE_SCOPE,
+  type SourceStateSnapshot,
+} from "../services/cacheReconciliationService";
+import { requireAdminScope, type AdminRequest } from "../middleware/adminAuth";
 
 export const staleCacheRouter = express.Router();
 
@@ -73,6 +79,57 @@ staleCacheRouter.get(
       res.json({ success: true, promptId, report });
     } catch (err: any) {
       res.status(500).json({ error: err.message || "Failed to detect stale cache" });
+    }
+  }
+);
+
+/**
+ * POST /api/stale-cache/reconcile
+ * Reconcile authoritative source snapshots against cached entries (Issue #1118).
+ */
+staleCacheRouter.post(
+  "/reconcile",
+  requireAdminScope(CACHE_RECONCILE_WRITE_SCOPE),
+  async (req: AdminRequest, res) => {
+    try {
+      const {
+        snapshots,
+        dryRun = false,
+        hydrateMissing = true,
+        maxRetries = 2,
+      } = (req.body ?? {}) as {
+        snapshots?: SourceStateSnapshot[];
+        dryRun?: boolean;
+        hydrateMissing?: boolean;
+        maxRetries?: number;
+      };
+
+      if (!Array.isArray(snapshots)) {
+        return res.status(400).json({ error: "snapshots array is required" });
+      }
+
+      const actor = {
+        actorId: String(req.admin?.sub ?? ""),
+        scopes: Array.isArray(req.admin?.scope)
+          ? req.admin.scope
+          : [CACHE_RECONCILE_WRITE_SCOPE],
+      };
+
+      const report = await reconcileSourceAndCache(snapshots, {
+        actor,
+        dryRun: Boolean(dryRun),
+        hydrateMissing: Boolean(hydrateMissing),
+        maxRetries: typeof maxRetries === "number" ? maxRetries : 2,
+      });
+
+      res.json({ success: true, report });
+    } catch (err: unknown) {
+      if (err instanceof CacheReconciliationError) {
+        return res.status(err.status).json({ error: err.message, code: err.code });
+      }
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to reconcile cache",
+      });
     }
   }
 );
