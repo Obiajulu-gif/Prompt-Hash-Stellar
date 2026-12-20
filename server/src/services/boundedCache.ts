@@ -17,6 +17,20 @@ export interface BoundedCacheOptions {
   now?: () => number;
 }
 
+export interface BoundedInvalidationOptions {
+  /** Maximum number of matching entries/in-flight loads to invalidate per call. */
+  maxInvalidations?: number;
+  /** Maximum number of candidate keys inspected in a single pass. */
+  maxScanned?: number;
+}
+
+export interface BoundedInvalidationResult {
+  invalidated: number;
+  invalidatedKeys: string[];
+  scanned: number;
+  truncated: boolean;
+}
+
 /**
  * Small LRU cache with an entry bound, separate stale/expiry timestamps, and
  * explicit invalidation. `get()` never returns stale data; `inspect()` lets
@@ -106,6 +120,88 @@ export class BoundedCache<T> {
       if (predicate(key) && this.invalidate(key)) removed++;
     }
     return removed;
+  }
+
+  /**
+   * Invalidates entries matching `predicate` within explicit scan and eviction
+   * budgets so a single invalidation pass cannot stall the event loop or drop
+   * unbounded state at once. Callers can inspect `truncated` to schedule a
+   * follow-up pass.
+   */
+  invalidateBounded(
+    predicate: (key: string) => boolean,
+    options: BoundedInvalidationOptions = {},
+  ): BoundedInvalidationResult {
+    const maxInvalidations = options.maxInvalidations ?? this.options.maxEntries;
+    const maxScanned = options.maxScanned ?? Math.max(this.options.maxEntries, maxInvalidations);
+    if (!Number.isSafeInteger(maxInvalidations) || maxInvalidations < 1) {
+      throw new RangeError("maxInvalidations must be a positive safe integer");
+    }
+    if (!Number.isSafeInteger(maxScanned) || maxScanned < 1) {
+      throw new RangeError("maxScanned must be a positive safe integer");
+    }
+
+    const candidates = Array.from(new Set([...this.entries.keys(), ...this.pending.keys()]));
+    const invalidatedKeys: string[] = [];
+    let scanned = 0;
+    let truncated = false;
+
+    for (let i = 0; i < candidates.length; i++) {
+      if (scanned >= maxScanned) {
+        truncated = true;
+        break;
+      }
+      const key = candidates[i];
+      scanned += 1;
+      if (!predicate(key)) continue;
+
+      if (invalidatedKeys.length >= maxInvalidations) {
+        truncated = true;
+        break;
+      }
+      if (this.invalidate(key)) {
+        invalidatedKeys.push(key);
+      }
+    }
+
+    return {
+      invalidated: invalidatedKeys.length,
+      invalidatedKeys,
+      scanned,
+      truncated,
+    };
+  }
+
+  /**
+   * Invalidates an explicit list of keys up to `maxKeys`. Duplicate keys are
+   * deduplicated before applying the bound.
+   */
+  invalidateKeysBounded(
+    keys: readonly string[],
+    options: { maxKeys?: number } = {},
+  ): BoundedInvalidationResult {
+    const maxKeys = options.maxKeys ?? this.options.maxEntries;
+    if (!Number.isSafeInteger(maxKeys) || maxKeys < 1) {
+      throw new RangeError("maxKeys must be a positive safe integer");
+    }
+
+    const uniqueKeys = Array.from(new Set(keys.filter((k) => typeof k === "string" && k.length > 0)));
+    const truncated = uniqueKeys.length > maxKeys;
+    const batch = uniqueKeys.slice(0, maxKeys);
+    const invalidatedKeys: string[] = [];
+
+    for (const key of batch) {
+      if (this.invalidate(key)) {
+        invalidatedKeys.push(key);
+      }
+    }
+
+    return {
+      invalidated: invalidatedKeys.length,
+      invalidatedKeys,
+      scanned: batch.length,
+      truncated,
+    };
   }
 
   clear(): void {

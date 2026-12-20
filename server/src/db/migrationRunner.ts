@@ -83,7 +83,7 @@ export async function getMigrationFiles(migrationsDir: string = defaultMigration
     });
   }
 
-  return migrationFiles.sort((a, b) => a.version - b.version);
+  return migrationFiles.sort((a, b) => a.version - b.version || a.name.localeCompare(b.name));
 }
 
 /**
@@ -103,14 +103,17 @@ export async function runMigrations(
 
   const migrationCollection = db.collection("migrations");
   const migrationFiles = await getMigrationFiles(migrationsDir);
-  const appliedMigrations = (await migrationCollection.find().toArray()) as Array<{ version: number }>;
-  const appliedVersions = new Set<number>(appliedMigrations.map((migration) => migration.version));
+  // A migration is identified by its file name, not its version: several
+  // shipped files share a version prefix (003_*, 006_*). The version only
+  // orders the files and bounds --target.
+  const appliedMigrations = (await migrationCollection.find().toArray()) as Array<{ name: string }>;
+  const appliedNames = new Set<string>(appliedMigrations.map((migration) => migration.name));
 
   console.log(`[migration] Found ${migrationFiles.length} migration files.`);
-  console.log(`[migration] Applied versions in DB: ${Array.from(appliedVersions).sort((a, b) => a - b).join(", ") || "none"}`);
+  console.log(`[migration] Applied migrations in DB: ${Array.from(appliedNames).sort().join(", ") || "none"}`);
 
   if (options.dryRun) {
-    const plan = selectMigrationPlan(migrationFiles, appliedVersions, direction, targetVersion);
+    const plan = selectMigrationPlan(migrationFiles, appliedNames, direction, targetVersion);
     console.log(`[migration] DRY RUN: ${plan.length} ${direction === "up" ? "pending" : "rollback"} migration(s).`);
     for (const migration of plan) {
       console.log(`[migration] DRY RUN: ${direction.toUpperCase()} ${migration.version} - ${migration.name}`);
@@ -119,14 +122,18 @@ export async function runMigrations(
   }
 
   const checkpointCollection = db.collection("migration_checkpoints");
-  await migrationCollection.createIndex({ version: 1 }, { unique: true });
-  await checkpointCollection.createIndex({ version: 1, direction: 1 }, { unique: true });
+  // Migration plan: databases created before the name-keyed index carry a
+  // unique index on version alone, which rejects the second 003_* file.
+  await dropIndexIfExists(migrationCollection, "version_1");
+  await dropIndexIfExists(checkpointCollection, "version_1_direction_1");
+  await migrationCollection.createIndex({ name: 1 }, { unique: true });
+  await checkpointCollection.createIndex({ name: 1, direction: 1 }, { unique: true });
   const lease = await acquireMigrationLease(db, direction);
 
   try {
     if (direction === "up") {
       // Forward migrations: only those not yet applied
-      const pending = selectMigrationPlan(migrationFiles, appliedVersions, direction, targetVersion);
+      const pending = selectMigrationPlan(migrationFiles, appliedNames, direction, targetVersion);
       if (pending.length === 0) {
         console.log("[migration] Database is up-to-date. No pending migrations.");
         return;
@@ -154,7 +161,7 @@ export async function runMigrations(
       }
     } else {
       // Rollback migrations: those already applied, executed in descending order
-      const toRollback = selectMigrationPlan(migrationFiles, appliedVersions, direction, targetVersion);
+      const toRollback = selectMigrationPlan(migrationFiles, appliedNames, direction, targetVersion);
       if (toRollback.length === 0) {
         console.log("[migration] No applied migrations to roll back.");
         return;
@@ -165,7 +172,7 @@ export async function runMigrations(
         try {
           await recordCheckpoint(checkpointCollection, migration, direction, "running", lease.token);
           await migration.down(db);
-          await migrationCollection.deleteOne({ version: migration.version });
+          await migrationCollection.deleteOne({ name: migration.name });
           await recordCheckpoint(checkpointCollection, migration, direction, "rolled_back", lease.token);
           console.log(`[migration] DOWN: Successfully rolled back version ${migration.version}`);
         } catch (err) {
@@ -182,14 +189,14 @@ export async function runMigrations(
 
 function selectMigrationPlan(
   migrationFiles: MigrationFile[],
-  appliedVersions: Set<number>,
+  appliedNames: Set<string>,
   direction: "up" | "down",
   targetVersion?: number,
 ): MigrationFile[] {
   if (direction === "up") {
     return migrationFiles.filter(
       (migration) =>
-        !appliedVersions.has(migration.version) &&
+        !appliedNames.has(migration.name) &&
         (targetVersion === undefined || migration.version <= targetVersion),
     );
   }
@@ -197,7 +204,7 @@ function selectMigrationPlan(
   return migrationFiles
     .filter(
       (migration) =>
-        appliedVersions.has(migration.version) &&
+        appliedNames.has(migration.name) &&
         (targetVersion === undefined || migration.version > targetVersion),
     )
     .reverse();
@@ -268,6 +275,12 @@ async function releaseMigrationLease(db: mongoose.mongo.Db, token: string): Prom
   await db.collection("migration_leases").deleteOne({ name: "global", token });
 }
 
+async function dropIndexIfExists(collection: mongoose.mongo.Collection, indexName: string): Promise<void> {
+  if (await collection.indexExists(indexName).catch(() => false)) {
+    await collection.dropIndex(indexName);
+  }
+}
+
 async function recordCheckpoint(
   collection: mongoose.mongo.Collection,
   migration: MigrationFile,
@@ -277,7 +290,7 @@ async function recordCheckpoint(
   error?: unknown,
 ): Promise<void> {
   await collection.updateOne(
-    { version: migration.version, direction },
+    { name: migration.name, direction },
     {
       $set: {
         version: migration.version,

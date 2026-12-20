@@ -28,6 +28,7 @@ describe("Database Migration Framework", () => {
       deleteOne: vi.fn().mockResolvedValue({}),
       updateOne: vi.fn().mockResolvedValue({ modifiedCount: 1, upsertedCount: 1 }),
       updateMany: vi.fn().mockResolvedValue({ modifiedCount: 1 }),
+      indexExists: vi.fn().mockResolvedValue(false),
       findOneAndUpdate: vi.fn((_query, update) =>
         Promise.resolve({ value: { token: update.$set.token } }),
       ),
@@ -97,7 +98,7 @@ describe("Database Migration Framework", () => {
     await runMigrations(tempMigrationsDir, "up");
 
     // Expect migrations index creation
-    expect(mockCollection.createIndex).toHaveBeenCalledWith({ version: 1 }, { unique: true });
+    expect(mockCollection.createIndex).toHaveBeenCalledWith({ name: 1 }, { unique: true });
     expect(mockCollection.findOneAndUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ name: "global" }),
       expect.objectContaining({ $set: expect.objectContaining({ direction: "up" }) }),
@@ -118,14 +119,14 @@ describe("Database Migration Framework", () => {
     // Verify migration functions were run against mock DB
     expect(mockCollection.updateMany).toHaveBeenCalledTimes(2);
     expect(mockCollection.updateOne).toHaveBeenCalledWith(
-      { version: 1, direction: "up" },
+      { name: "001_test_migration", direction: "up" },
       expect.objectContaining({
         $set: expect.objectContaining({ status: "running" }),
       }),
       { upsert: true },
     );
     expect(mockCollection.updateOne).toHaveBeenCalledWith(
-      { version: 2, direction: "up" },
+      { name: "002_another_migration", direction: "up" },
       expect.objectContaining({
         $set: expect.objectContaining({ status: "applied" }),
       }),
@@ -160,10 +161,10 @@ describe("Database Migration Framework", () => {
     await runMigrations(tempMigrationsDir, "down");
 
     // Should call deleteOne for both migrations before releasing the lease
-    expect(mockCollection.deleteOne).toHaveBeenNthCalledWith(1, { version: 2 });
-    expect(mockCollection.deleteOne).toHaveBeenNthCalledWith(2, { version: 1 });
+    expect(mockCollection.deleteOne).toHaveBeenNthCalledWith(1, { name: "002_another_migration" });
+    expect(mockCollection.deleteOne).toHaveBeenNthCalledWith(2, { name: "001_test_migration" });
     expect(mockCollection.updateOne).toHaveBeenCalledWith(
-      { version: 2, direction: "down" },
+      { name: "002_another_migration", direction: "down" },
       expect.objectContaining({
         $set: expect.objectContaining({ status: "rolled_back" }),
       }),
@@ -190,7 +191,7 @@ describe("Database Migration Framework", () => {
     // Version 3 should NOT have been recorded as applied
     expect(mockCollection.insertOne).toHaveBeenCalledTimes(2); // only version 1 and 2
     expect(mockCollection.updateOne).toHaveBeenCalledWith(
-      { version: 3, direction: "up" },
+      { name: "003_failing_migration", direction: "up" },
       expect.objectContaining({
         $set: expect.objectContaining({
           status: "failed",

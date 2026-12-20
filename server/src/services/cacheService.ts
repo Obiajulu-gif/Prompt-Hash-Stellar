@@ -68,6 +68,43 @@ export async function getClient(): Promise<RedisClientType | null> {
 export const DEFAULT_TTL_SECONDS = 60; // 1 minute
 export const METADATA_TTL_SECONDS = 300; // 5 minutes
 export const CATEGORY_TTL_SECONDS = 600; // 10 minutes
+export const DEFAULT_MAX_INVALIDATION_KEYS = 250;
+export const MAX_INVALIDATION_KEYS_CAP = 1_000;
+
+export interface BoundedCacheInvalidationOptions {
+  /** Exact keys to invalidate (bounded by `maxKeys`). */
+  keys?: readonly string[];
+  /** Glob-style pattern (with `*`) to invalidate (bounded by `maxKeys`). */
+  pattern?: string;
+  /** Upper bound on keys invalidated in a single call (1..MAX_INVALIDATION_KEYS_CAP). */
+  maxKeys?: number;
+  /** Number of retry attempts for transient Redis delete failures (default 2). */
+  maxRetries?: number;
+  /** Delay between retry attempts in ms (default 25ms). */
+  retryDelayMs?: number;
+}
+
+export interface BoundedCacheInvalidationReport {
+  status: "completed" | "partial" | "failed";
+  localInvalidated: number;
+  remoteInvalidated: number;
+  remoteSkipped: boolean;
+  truncated: boolean;
+  attempts: number;
+  maxKeys: number;
+  error?: string;
+}
+
+function globToRegex(pattern: string): RegExp {
+  const escaped = pattern
+    .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`);
+}
+
+function sleep(ms: number): Promise<void> {
+  return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+}
 
 export async function cacheGet(key: string): Promise<string | null> {
   try {
@@ -210,7 +247,18 @@ export async function cacheDelPatternStrict(pattern: string): Promise<number> {
 
 export async function cacheDelPattern(pattern: string): Promise<void> {
   try {
+ feat/bilal-1356-1357-1359-1360
+    const matcher = globToRegex(pattern);
+    localCache.invalidateWhere((key) => matcher.test(key));
+    const c = await getClient();
+    if (!c) return;
+    const keys = await c.keys(pattern);
+    if (keys.length > 0) {
+      await c.del(keys);
+    }
+
     await cacheDelPatternStrict(pattern);
+ main
   } catch (err) {
     logger.debug("Cache delete pattern failed", {
       action: "cacheDelPattern",
@@ -218,6 +266,181 @@ export async function cacheDelPattern(pattern: string): Promise<void> {
       error: err,
     });
   }
+}
+
+/**
+ * Performs bounded cache invalidation across both the local LRU cache and
+ * Redis (when connected). Enforces an explicit upper bound on keys evicted per
+ * call, retries transient Redis failures, and always clears local entries first
+ * so stale values are never served after a partial remote failure (#1356).
+ */
+export async function invalidateCacheBounded(
+  options: BoundedCacheInvalidationOptions,
+): Promise<BoundedCacheInvalidationReport> {
+  const maxKeys = options.maxKeys ?? DEFAULT_MAX_INVALIDATION_KEYS;
+  if (!Number.isSafeInteger(maxKeys) || maxKeys < 1 || maxKeys > MAX_INVALIDATION_KEYS_CAP) {
+    throw new RangeError(
+      `maxKeys must be an integer between 1 and ${MAX_INVALIDATION_KEYS_CAP}`,
+    );
+  }
+
+  const maxRetries = options.maxRetries ?? 2;
+  if (!Number.isSafeInteger(maxRetries) || maxRetries < 0 || maxRetries > 5) {
+    throw new RangeError("maxRetries must be an integer between 0 and 5");
+  }
+  const retryDelayMs = options.retryDelayMs ?? 25;
+
+  const uniqueKeys = Array.from(
+    new Set((options.keys ?? []).filter((k) => typeof k === "string" && k.trim().length > 0)),
+  );
+  const pattern = typeof options.pattern === "string" && options.pattern.trim().length > 0
+    ? options.pattern.trim()
+    : undefined;
+
+  if (uniqueKeys.length === 0 && !pattern) {
+    throw new TypeError("Either non-empty keys or a non-empty pattern is required");
+  }
+
+  let localInvalidated = 0;
+  let truncated = false;
+
+  if (uniqueKeys.length > 0) {
+    const localResult = localCache.invalidateKeysBounded(uniqueKeys, { maxKeys });
+    localInvalidated += localResult.invalidated;
+    truncated = truncated || localResult.truncated;
+  }
+
+  if (pattern) {
+    const remainingBudget = Math.max(1, maxKeys - localInvalidated);
+    const matcher = globToRegex(pattern);
+    const localPatternResult = localCache.invalidateBounded(
+      (key) => matcher.test(key),
+      { maxInvalidations: remainingBudget },
+    );
+    localInvalidated += localPatternResult.invalidated;
+    truncated = truncated || localPatternResult.truncated;
+  }
+
+  const c = await getClient();
+  if (!c) {
+    return {
+      status: truncated ? "partial" : "completed",
+      localInvalidated,
+      remoteInvalidated: 0,
+      remoteSkipped: true,
+      truncated,
+      attempts: 0,
+      maxKeys,
+    };
+  }
+
+  let attempts = 0;
+  let lastError: unknown = null;
+
+  while (attempts <= maxRetries) {
+    attempts += 1;
+    try {
+      const targetKeys = new Set<string>(uniqueKeys.slice(0, maxKeys));
+      if (uniqueKeys.length > maxKeys) {
+        truncated = true;
+      }
+
+      if (pattern && targetKeys.size < maxKeys) {
+        const remoteMatched = await collectBoundedRemoteKeys(c, pattern, maxKeys - targetKeys.size);
+        for (const k of remoteMatched.keys) {
+          targetKeys.add(k);
+        }
+        if (remoteMatched.truncated) {
+          truncated = true;
+        }
+      }
+
+      const toDelete = Array.from(targetKeys).slice(0, maxKeys);
+      let remoteInvalidated = 0;
+      if (toDelete.length > 0) {
+        const deleted = await c.del(toDelete);
+        remoteInvalidated = typeof deleted === "number" ? deleted : toDelete.length;
+      }
+
+      return {
+        status: truncated ? "partial" : "completed",
+        localInvalidated,
+        remoteInvalidated,
+        remoteSkipped: false,
+        truncated,
+        attempts,
+        maxKeys,
+      };
+    } catch (err) {
+      lastError = err;
+      logger.warn("Bounded cache invalidation attempt failed", {
+        action: "invalidateCacheBounded",
+        attempt: attempts,
+        maxRetries,
+        pattern,
+        error: err,
+      });
+      if (attempts <= maxRetries) {
+        await sleep(retryDelayMs * attempts);
+      }
+    }
+  }
+
+  return {
+    status: "failed",
+    localInvalidated,
+    remoteInvalidated: 0,
+    remoteSkipped: false,
+    truncated,
+    attempts,
+    maxKeys,
+    error: lastError instanceof Error ? lastError.message : String(lastError),
+  };
+}
+
+async function collectBoundedRemoteKeys(
+  c: RedisClientType,
+  pattern: string,
+  limit: number,
+): Promise<{ keys: string[]; truncated: boolean }> {
+  const scanFn = (c as unknown as {
+    scan?: (
+      cursor: string | number,
+      opts: { MATCH: string; COUNT: number },
+    ) => Promise<{ cursor: string | number; keys: string[] }>;
+  }).scan;
+
+  if (typeof scanFn === "function") {
+    const collected: string[] = [];
+    let cursor: string | number = "0";
+    let truncated = false;
+    const maxScanIterations = 25;
+
+    for (let i = 0; i < maxScanIterations; i++) {
+      const page = await scanFn.call(c, cursor, {
+        MATCH: pattern,
+        COUNT: Math.min(100, Math.max(10, limit)),
+      });
+      for (const key of page.keys) {
+        if (collected.length >= limit) {
+          truncated = true;
+          return { keys: collected, truncated };
+        }
+        collected.push(key);
+      }
+      cursor = page.cursor;
+      if (String(cursor) === "0") {
+        return { keys: collected, truncated };
+      }
+    }
+    return { keys: collected, truncated: true };
+  }
+
+  const allKeys = await c.keys(pattern);
+  if (allKeys.length > limit) {
+    return { keys: allKeys.slice(0, limit), truncated: true };
+  }
+  return { keys: allKeys, truncated: false };
 }
 
 export const CACHE_KEYS = {

@@ -2609,6 +2609,9 @@
           }
         },
         "responses": {
+          "200": {
+            "description": "Replay: this wallet already submitted the same note and link. Nothing new is stored; the dispute is returned with replayed: true."
+          },
           "201": {
             "description": "Evidence added successfully."
           },
