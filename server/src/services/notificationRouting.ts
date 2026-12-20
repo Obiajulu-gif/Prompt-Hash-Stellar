@@ -24,6 +24,7 @@ import Notification, {
   type NotificationType,
 } from "../models/Notification";
 import { recordAuditEvent } from "./auditTrail";
+import { openDeliveryReceiptsForNotification } from "./notificationDeliveryReceipts";
 import {
   defaultEffectivePreferences,
   getEffectivePreferences,
@@ -161,6 +162,20 @@ export async function deliverNotification(
       reason: `type=${input.type}${input.dedupeKey ? ` dedupeKey=${input.dedupeKey}` : ""}${
         alreadyDelivered ? " duplicate=true" : ""
       }`,
+    });
+  }
+
+  // Open a durable delivery receipt per routed channel (#1344). In-app is
+  // confirmed delivered here (persistence *is* in-app delivery); email stays
+  // pending until the email dispatcher reports back. This is best-effort and
+  // idempotent, so a repeated event never inflates attempt counts.
+  if (notificationId) {
+    await openDeliveryReceiptsForNotification({
+      notificationId,
+      recipientWallet: wallet,
+      type: input.type,
+      channels: plan.channels,
+      dedupeKey: input.dedupeKey ?? null,
     });
   }
 

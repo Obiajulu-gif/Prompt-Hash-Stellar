@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_RETRY_AFTER_MS,
+  MAX_IMPACT_LENGTH,
+  describeDependencyDetails,
   formatRetryDelay,
   hasCriticalOutage,
   normalizeDependencyHealth,
@@ -147,5 +149,119 @@ describe("formatRetryDelay", () => {
     expect(formatRetryDelay(5_000)).toBe("5s");
     expect(formatRetryDelay(60_000)).toBe("1m");
     expect(formatRetryDelay(90_000)).toBe("1m 30s");
+  });
+});
+
+describe("public dependency details (#1411)", () => {
+  const base = { name: "stellar_rpc", critical: false, latencyMs: 2003 };
+
+  it("copies valid details and keeps impact only for unhealthy dependencies", () => {
+    const view = normalizeDependencyHealth(
+      {
+        status: "degraded",
+        dependencies: [
+          {
+            ...base,
+            status: "down",
+            reason: "timeout",
+            attempts: 3,
+            checkedAt: "2026-11-21T10:05:00.000Z",
+            since: "2026-11-21T10:00:00.000Z",
+            lastHealthyAt: "2026-11-21T09:59:30.000Z",
+            consecutiveFailures: 4,
+            impact: "Purchases may fail. Please retry shortly.",
+            affectedFeatures: ["purchase", "unlock"],
+          },
+          {
+            name: "database",
+            status: "up",
+            critical: true,
+            latencyMs: 3,
+            attempts: 1,
+            impact: "should be dropped while up",
+            affectedFeatures: ["marketplace"],
+          },
+        ],
+      },
+      200,
+    );
+
+    expect(view.dependencies[0]).toEqual({
+      ...base,
+      status: "down",
+      reason: "timeout",
+      attempts: 3,
+      checkedAt: "2026-11-21T10:05:00.000Z",
+      since: "2026-11-21T10:00:00.000Z",
+      lastHealthyAt: "2026-11-21T09:59:30.000Z",
+      consecutiveFailures: 4,
+      impact: "Purchases may fail. Please retry shortly.",
+      affectedFeatures: ["purchase", "unlock"],
+    });
+    expect(view.dependencies[1].impact).toBeUndefined();
+    expect(view.dependencies[1].affectedFeatures).toEqual(["marketplace"]);
+  });
+
+  it("drops each malformed field on its own without dropping the dependency", () => {
+    const view = normalizeDependencyHealth(
+      {
+        status: "degraded",
+        dependencies: [
+          {
+            ...base,
+            status: "degraded",
+            attempts: 999,
+            checkedAt: "yesterday-ish",
+            since: 12345,
+            lastHealthyAt: "not a date",
+            consecutiveFailures: -1,
+            impact: "x".repeat(MAX_IMPACT_LENGTH + 1),
+            affectedFeatures: ["purchase", "<script>", "Mongo Primary", 7],
+          },
+        ],
+      },
+      200,
+    );
+
+    expect(view.dependencies).toHaveLength(1);
+    expect(view.dependencies[0]).toEqual({
+      ...base,
+      status: "degraded",
+      affectedFeatures: ["purchase"],
+    });
+  });
+
+  it("older servers without details still normalise exactly as before", () => {
+    const view = normalizeDependencyHealth(
+      { status: "ok", dependencies: [{ name: "database", status: "up", critical: true, latencyMs: 3 }] },
+      200,
+    );
+    expect(view.dependencies[0]).toEqual({ name: "database", status: "up", critical: true, latencyMs: 3 });
+  });
+
+  it("describes outage duration, failure streak and retries", () => {
+    const now = Date.parse("2026-11-21T10:05:00.000Z");
+    expect(
+      describeDependencyDetails(
+        {
+          ...base,
+          status: "down",
+          since: "2026-11-21T10:00:00.000Z",
+          consecutiveFailures: 3,
+          attempts: 2,
+          lastHealthyAt: null,
+        },
+        now,
+      ),
+    ).toBe("Unavailable for 5m · 3 failed checks in a row · retried 1× · not yet seen healthy");
+
+    expect(describeDependencyDetails({ ...base, status: "up", attempts: 2 }, now)).toBe(
+      "recovered after 2 attempts",
+    );
+    expect(describeDependencyDetails({ ...base, status: "up", attempts: 1 }, now)).toBeNull();
+    // A future `since` (clock skew) is ignored rather than shown as negative time.
+    expect(
+      describeDependencyDetails({ ...base, status: "degraded", since: "2026-11-21T11:00:00.000Z" }, now),
+    ).toBeNull();
   });
 });

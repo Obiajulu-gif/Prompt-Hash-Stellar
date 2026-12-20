@@ -16,9 +16,29 @@ import {
   ClearNotifications,
   GetNotificationPreferences,
   UpdateNotificationPreferences,
+  ListNotificationDeliveryReceipts,
+  RetryNotificationDelivery,
 } from "../controllers/notificationControllers";
+import { requireAdminScope } from "../middleware/adminAuth";
+import { requireIdempotency } from "../middleware/idempotency";
 
 export const notificationRouter = express.Router();
+
+// ── Delivery receipts (admin) — notification deduplication + receipts (#1344)
+// Registered before the generic `/:walletAddress` routes so the literal
+// `/receipts` prefix always wins the match (a single-segment `/:walletAddress`
+// would otherwise capture `GET /receipts`).
+notificationRouter.get(
+  "/receipts",
+  requireAdminScope("notification:read"),
+  ListNotificationDeliveryReceipts,
+);
+notificationRouter.post(
+  "/receipts/:id/retry",
+  requireAdminScope("notification:write"),
+  requireIdempotency,
+  RetryNotificationDelivery,
+);
 
 // Preference routes are registered before the generic wallet routes for
 // clarity; Express only matches `/:walletAddress` for a single path segment,

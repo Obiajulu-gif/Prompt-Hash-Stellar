@@ -1,0 +1,43 @@
+{
+  "scenarioType": "event_journal_gap",
+  "seed": 1406,
+  "fixture": {
+    "fixtureId": "fx_event_gap_1406",
+    "scenarioType": "event_journal_gap",
+    "seed": 1406,
+    "description": "Indexer detects sequence gap in ledger journal; halts cursor advancement and schedules backfill.",
+    "initialState": {
+      "lastProcessedLedger": 13033,
+      "incomingLedger": 13037,
+      "gapSize": 3
+    },
+    "simulatedFault": {
+      "step": "validateSequenceContinuity",
+      "errorCode": "LedgerSequenceGap",
+      "errorDetails": {
+        "missingLedgers": [
+          13034,
+          13035,
+          13036
+        ]
+      },
+      "canRetry": true,
+      "maxAttempts": 3
+    },
+    "expectedRecovery": {
+      "action": "RESYNC",
+      "compensationSteps": [
+        "pause_live_projection_cursor",
+        "queue_targeted_backfill_job",
+        "replay_missing_events_in_total_order",
+        "resume_live_indexer_cursor"
+      ],
+      "expectedState": {
+        "backfillTriggered": true,
+        "gapsFilledCount": 3,
+        "resumedLedger": 13037
+      }
+    },
+    "fingerprint": "0632035b8e86dd5097186fc29936617ec8d8f5ccd70da55ab656f17bef182b12"
+  }
+}

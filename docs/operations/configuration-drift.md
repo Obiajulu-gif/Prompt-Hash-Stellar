@@ -34,8 +34,8 @@ and trusted-evidence keys). The report tells you which key differs, never its
 value. These values should generally be unique per environment; allowed does
 not mean they should be copied between environments.
 
-Safety controls such as `ABUSE_RISK_MODE`, `ALLOWLIST_MODE`, log level, and
-Stellar RPC quorum are compared when present. An unexpected difference is a
+Safety controls such as `ABUSE_RISK_MODE`, `PRIVILEGED_ANOMALY_MODE`,
+`ALLOWLIST_MODE`, log level, and Stellar RPC quorum are compared when present. An unexpected difference is a
 `mismatch` and makes the report fail. If an optional control is configured in
 only some environments, it is reported as a warning-level `missing` finding.
 The invariant comparison list and environment-specific exemptions are

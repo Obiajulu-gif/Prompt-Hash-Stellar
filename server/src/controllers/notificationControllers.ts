@@ -22,10 +22,25 @@ import Notification, {
   type NotificationType,
 } from "../models/Notification";
 import NotificationPreferences from "../models/NotificationPreferences";
+import {
+  DELIVERY_CHANNELS,
+  DELIVERY_RECEIPT_STATUSES,
+  type DeliveryChannel,
+  type DeliveryReceiptStatus,
+} from "../models/NotificationDeliveryReceipt";
+import {
+  getDeliveryReceiptById,
+  getDeliveryTransport,
+  listDeliveryReceipts,
+  retryDeliveryReceipt,
+} from "../services/notificationDeliveryReceipts";
+import { recordAuditEvent } from "../services/auditTrail";
 import { paramString } from "./requestParams";
 
 const PAGE_LIMIT_DEFAULT = 20;
 const PAGE_LIMIT_MAX = 100;
+const RECEIPT_LIMIT_DEFAULT = 100;
+const RECEIPT_LIMIT_MAX = 500;
 
 // ── List ──────────────────────────────────────────────────────────────────────
 
@@ -266,6 +281,137 @@ export const UpdateNotificationPreferences = async (
     );
 
     return res.json(prefs);
+  } catch (err) {
+    return res.status(500).json({ error: (err as Error).message });
+  }
+};
+
+// ── Delivery receipts (admin) ─────────────────────────────────────────────────
+
+interface AdminScopedRequest extends Request {
+  admin?: { sub?: string };
+  requestId?: string | null;
+}
+
+/**
+ * GET /receipts?status=&channel=&wallet=&notificationId=&limit=
+ *
+ * Operator view of notification delivery receipts. Mounted behind
+ * `requireAdminScope("notification:read")`.
+ */
+export const ListNotificationDeliveryReceipts = async (
+  req: Request,
+  res: Response,
+): Promise<Response> => {
+  try {
+    await connectDb();
+
+    const statusParam = paramString(req.query.status);
+    if (
+      statusParam &&
+      !DELIVERY_RECEIPT_STATUSES.includes(statusParam as DeliveryReceiptStatus)
+    ) {
+      return res.status(400).json({ error: "Invalid status filter." });
+    }
+
+    const channelParam = paramString(req.query.channel);
+    if (
+      channelParam &&
+      !DELIVERY_CHANNELS.includes(channelParam as DeliveryChannel)
+    ) {
+      return res.status(400).json({ error: "Invalid channel filter." });
+    }
+
+    const limit = Math.min(
+      RECEIPT_LIMIT_MAX,
+      Math.max(
+        1,
+        parseInt(
+          String(paramString(req.query.limit) || RECEIPT_LIMIT_DEFAULT),
+          10,
+        ) || RECEIPT_LIMIT_DEFAULT,
+      ),
+    );
+
+    const receipts = await listDeliveryReceipts({
+      status: (statusParam as DeliveryReceiptStatus) || undefined,
+      channel: (channelParam as DeliveryChannel) || undefined,
+      wallet: paramString(req.query.wallet) || undefined,
+      notificationId: paramString(req.query.notificationId) || undefined,
+      limit,
+    });
+
+    return res.json({ receipts, count: receipts.length });
+  } catch (err) {
+    return res.status(500).json({ error: (err as Error).message });
+  }
+};
+
+/**
+ * POST /receipts/:id/retry
+ *
+ * Retries a failed delivery receipt through its channel transport. Mounted
+ * behind `requireAdminScope("notification:write")` and `requireIdempotency`.
+ *
+ *   - 404  — no receipt with that id
+ *   - 422  — no transport registered for the receipt's channel
+ *   - 409  — the receipt is not retryable (delivered / in-flight / exhausted)
+ *   - 200  — retry attempted; `delivered` reports the outcome
+ */
+export const RetryNotificationDelivery = async (
+  req: Request,
+  res: Response,
+): Promise<Response> => {
+  try {
+    await connectDb();
+
+    const { id } = req.params;
+    if (!id) return res.status(400).json({ error: "Receipt id is required." });
+
+    const existing = await getDeliveryReceiptById(String(id));
+    if (!existing) {
+      return res.status(404).json({ error: "Delivery receipt not found." });
+    }
+
+    const transport = getDeliveryTransport(
+      (existing as { channel: DeliveryChannel }).channel,
+    );
+    if (!transport) {
+      return res.status(422).json({
+        code: "NO_DELIVERY_TRANSPORT",
+        error: `No delivery transport configured for channel "${(existing as { channel: string }).channel}".`,
+      });
+    }
+
+    const result = await retryDeliveryReceipt(String(id), transport);
+
+    const adminReq = req as AdminScopedRequest;
+    void recordAuditEvent({
+      action: "notification_delivery_retried",
+      result: result.retried ? "success" : "blocked",
+      promptId: null,
+      walletAddress:
+        (existing as { recipientWallet?: string }).recipientWallet ?? null,
+      actor: adminReq.admin?.sub ?? null,
+      requestId: adminReq.requestId ?? null,
+      reason: `receipt=${id} retried=${result.retried}${
+        result.reason ? ` reason=${result.reason}` : ""
+      } delivered=${result.delivered}`,
+    });
+
+    if (!result.retried) {
+      return res.status(409).json({
+        code: "DELIVERY_NOT_RETRYABLE",
+        reason: result.reason,
+        receipt: result.receipt,
+      });
+    }
+
+    return res.json({
+      retried: result.retried,
+      delivered: result.delivered,
+      receipt: result.receipt,
+    });
   } catch (err) {
     return res.status(500).json({ error: (err as Error).message });
   }

@@ -51,6 +51,7 @@ import { payoutLedgerRouter } from "./routes/payoutLedgerRoutes";
 import { entitlementRouter } from "./routes/entitlementRoutes";
 import { bundleRouter } from "./routes/bundleRoutes";
 import { healthRouter } from "./routes/healthRoutes";
+import { privilegedAnomalyRouter } from "./routes/privilegedAnomalyRoutes"; // #1408
 import { jobRouter } from "./routes/jobRoutes";
 import { allowListRouter } from "./routes/allowListRoutes";
 import { projectionReplayRouter } from "./routes/projectionReplayRoutes";
@@ -130,6 +131,7 @@ app.use("/api/recovery", operationRecoveryRouter);
 app.use("/api/operation-history", operationHistoryRouter); // #1409
 app.use("/api/receipts", receiptRouter);
 app.use("/api/admin/abuse-risk", abuseRiskRouter);
+app.use("/api/admin/privileged-anomalies", privilegedAnomalyRouter); // #1408
 app.use("/api/admin/retention-holds", retentionHoldRouter);
 app.use("/api/admin/maintainer-grants", maintainerAccessRouter); // #912
 app.use("/api/concurrency/conflicts", editConflictRouter); // #1170

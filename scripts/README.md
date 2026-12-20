@@ -62,6 +62,52 @@ python3 scripts/dry-run-migration.py report --json   # machine-readable
 python3 scripts/dry-run-migration.py self-test       # classifier coverage
 ```
 
+### 6. `deployment-rollback.mjs` (#1351)
+Verifies that a deployment can be safely rolled back to a previously installed
+Wasm hash (readiness + optional execution + post-rollback confirmation). Covers
+normal, failure, retry, and authorization paths. See
+`docs/operations/deployment-rollback-verification.md`.
+
+```bash
+# Offline readiness check against a rollback record
+node scripts/deployment-rollback.mjs verify --rollback-record rollback.json \
+  --actor ops-admin --role admin
+
+# Offline coverage of normal/failure/retry/authorization paths
+node scripts/deployment-rollback.mjs self-check
+
+# Automated tests
+node --test scripts/deployment-rollback.test.mjs
+```
+
+
+### 7. `ownership-transfer-verify.mjs` (#1350)
+Verifies the OpenZeppelin two-step ownership handoff exposed by
+`PromptHashContract` (`impl Ownable for PromptHashContract {}`): planning a
+bounded acceptance window, checking whether a pending transfer can still be
+accepted or has expired, enforcing owner/pending-owner authorization, and
+emitting the exact `stellar contract invoke` command. Mirrors the pinned
+`stellar-access` error codes (2200–2203) and the inclusive deadline.
+See `docs/operations/ownership-transfer-verification.md`.
+
+```bash
+# Verify a pending-transfer record (exit 0 acceptable, 1 blocked, 2 bad input)
+node scripts/ownership-transfer-verify.mjs verify --record transfer.json \
+  --actor G<PROPOSED_OWNER>
+
+# Plan a propose call with a bounded window and print the invoke command
+node scripts/ownership-transfer-verify.mjs plan-transfer \
+  --owner G<CURRENT_OWNER> --new-owner G<PROPOSED_OWNER> \
+  --contract-id C... --current-ledger 123000 --window-hours 24
+
+# Offline coverage of normal/failure/retry/authorization paths
+node scripts/ownership-transfer-verify.mjs self-check
+
+# Automated tests
+node --test scripts/ownership-transfer-verify.test.mjs
+```
+
+
 ### Manual entitlement repair (#927)
 
 Run from `server/` with `MONGODB_URI` configured. A purchase ID is required;

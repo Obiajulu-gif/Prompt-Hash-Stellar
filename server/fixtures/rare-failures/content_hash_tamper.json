@@ -1,0 +1,39 @@
+{
+  "scenarioType": "content_hash_tamper",
+  "seed": 1405,
+  "fixture": {
+    "fixtureId": "fx_content_tamper_1405",
+    "scenarioType": "content_hash_tamper",
+    "seed": 1405,
+    "description": "Unlock flow decrypts ciphertext whose hash fails on-chain integrity check; service refuses delivery and quarantines.",
+    "initialState": {
+      "promptId": "prompt_encrypted_1405",
+      "expectedContentHashHex": "c59d9e3befdeb5060d6c8e57280d714a3c774b0bd005858987e03e9f52869d87",
+      "corruptedCiphertextHex": "41757468656e7469632041492050726f6d70742054656d706c6174652044617461202331343035205b54414d50455245445f425954455d"
+    },
+    "simulatedFault": {
+      "step": "verifyContentHash",
+      "errorCode": "ContentHashMismatch",
+      "errorDetails": {
+        "check": "computedHash !== storedContractHash"
+      },
+      "canRetry": false,
+      "maxAttempts": 1
+    },
+    "expectedRecovery": {
+      "action": "QUARANTINE",
+      "compensationSteps": [
+        "halt_plaintext_return",
+        "emit_quarantine_event_to_journal",
+        "flag_creator_listing_for_moderation",
+        "log_forensic_integrity_alert"
+      ],
+      "expectedState": {
+        "quarantined": true,
+        "plaintextDelivered": false,
+        "auditSecurityAlertEmitted": true
+      }
+    },
+    "fingerprint": "5fd200bbe86b07b4fbdd7745a9a0747e9d5c6ca868e7f5c1813250d56135e660"
+  }
+}

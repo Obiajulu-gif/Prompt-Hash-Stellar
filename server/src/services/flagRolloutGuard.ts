@@ -31,6 +31,14 @@ export interface RolloutRequest {
   scope: RolloutScope;
   environment: RolloutEnvironment;
   rolloutPercentage: number;
+  /** Optional current rollout percentage to enforce ramp step-size guardrails. */
+  previousRolloutPercentage?: number;
+  /** Whether the change has completed a staging soak (allows safe production ramp). */
+  stagingSoaked?: boolean;
+  /** Epoch ms of the most recent rollback for cooldown enforcement. */
+  lastRollbackAtMs?: number;
+  /** Reference clock in epoch ms (defaults to Date.now()). */
+  nowMs?: number;
 }
 
 export interface GuardSignals {
@@ -40,23 +48,35 @@ export interface GuardSignals {
   p1Incident: boolean;
   /** Domain invariant violations detected (entitlement/ledger drift). */
   invariantViolations: number;
+  /** Optional sample size supporting the observed error rate. */
+  sampleSize?: number;
 }
 
 export interface GuardDecision {
   allow: boolean;
   requireRollback: boolean;
   reasons: string[];
+  recommendedAction?: "proceed" | "hold" | "rollback";
 }
 
 export interface GuardThresholds {
   maxErrorRate: number;
   /** Settlement/payout scopes may only ramp this far without staging soak. */
   maxDirectProductionPercent: number;
+  /** Maximum single-step percentage increase in production when previousRolloutPercentage is provided. */
+  maxProductionStepIncrease?: number;
+  /** Minimum sample size required when stagingSoaked is used to ramp past maxDirectProductionPercent. */
+  minSampleSize?: number;
+  /** Cooldown window (ms) after a rollback before re-enabling in production. */
+  rollbackCooldownMs?: number;
 }
 
 export const DEFAULT_GUARD_THRESHOLDS: GuardThresholds = {
   maxErrorRate: 0.05,
   maxDirectProductionPercent: 10,
+  maxProductionStepIncrease: 25,
+  minSampleSize: 50,
+  rollbackCooldownMs: 15 * 60 * 1_000,
 };
 
 export function evaluateRolloutGuard(
@@ -77,6 +97,30 @@ export function evaluateRolloutGuard(
       !Number.isSafeInteger(signals.invariantViolations) || signals.invariantViolations < 0) {
     return { allow: false, requireRollback: false, reasons: ["Invalid rollout health signals"] };
   }
+  if (
+    signals.sampleSize !== undefined &&
+    (!Number.isSafeInteger(signals.sampleSize) || signals.sampleSize < 0)
+  ) {
+    return {
+      allow: false,
+      requireRollback: false,
+      reasons: ["Invalid rollout health signals"],
+      recommendedAction: "hold",
+    };
+  }
+  if (
+    req.previousRolloutPercentage !== undefined &&
+    (!Number.isInteger(req.previousRolloutPercentage) ||
+      req.previousRolloutPercentage < 0 ||
+      req.previousRolloutPercentage > 100)
+  ) {
+    return {
+      allow: false,
+      requireRollback: false,
+      reasons: ["previousRolloutPercentage must be within 0..100"],
+      recommendedAction: "hold",
+    };
+  }
   if (signals.errorRate > thresholds.maxErrorRate) {
     allow = false;
     requireRollback = req.rolloutPercentage > 0;
@@ -94,19 +138,71 @@ export function evaluateRolloutGuard(
     requireRollback = req.rolloutPercentage > 0;
     reasons.push(`${signals.invariantViolations} invariant violation(s) — rollback required`);
   }
+
+  // Cooldown check after a recent rollback in production (decreases/0% are always allowed).
   if (
     req.environment === "production" &&
-    (req.scope === "settlement" || req.scope === "payouts" || req.scope === "global") &&
+    req.rolloutPercentage > 0 &&
+    typeof req.lastRollbackAtMs === "number" &&
+    Number.isFinite(req.lastRollbackAtMs)
+  ) {
+    const nowMs = req.nowMs ?? Date.now();
+    const cooldownMs = thresholds.rollbackCooldownMs ?? DEFAULT_GUARD_THRESHOLDS.rollbackCooldownMs!;
+    const elapsedMs = nowMs - req.lastRollbackAtMs;
+    if (elapsedMs < cooldownMs) {
+      allow = false;
+      reasons.push(
+        `rollback cooldown active (${Math.max(0, Math.ceil((cooldownMs - elapsedMs) / 1000))}s remaining)`,
+      );
+    }
+  }
+
+  // Ramp velocity guardrail in production when increasing percentage.
+  if (
+    req.environment === "production" &&
+    typeof req.previousRolloutPercentage === "number" &&
+    req.rolloutPercentage > req.previousRolloutPercentage
+  ) {
+    const maxStep =
+      thresholds.maxProductionStepIncrease ?? DEFAULT_GUARD_THRESHOLDS.maxProductionStepIncrease!;
+    const delta = req.rolloutPercentage - req.previousRolloutPercentage;
+    if (delta > maxStep) {
+      allow = false;
+      reasons.push(
+        `rollout step increase of ${delta}% exceeds maximum production step of ${maxStep}%`,
+      );
+    }
+  }
+
+  const isHighRiskScope =
+    req.scope === "settlement" || req.scope === "payouts" || req.scope === "global";
+  if (
+    req.environment === "production" &&
+    isHighRiskScope &&
     req.rolloutPercentage > thresholds.maxDirectProductionPercent
   ) {
-    allow = false;
-    reasons.push(
-      `${req.scope} scope may not exceed ${thresholds.maxDirectProductionPercent}% in production without staging soak`,
-    );
+    const minSampleSize = thresholds.minSampleSize ?? DEFAULT_GUARD_THRESHOLDS.minSampleSize!;
+    if (req.stagingSoaked !== true) {
+      allow = false;
+      reasons.push(
+        `${req.scope} scope may not exceed ${thresholds.maxDirectProductionPercent}% in production without staging soak`,
+      );
+    } else if (signals.sampleSize !== undefined && signals.sampleSize < minSampleSize) {
+      allow = false;
+      reasons.push(
+        `sampleSize ${signals.sampleSize} is below minimum ${minSampleSize} required for high-risk production ramp`,
+      );
+    }
   }
   if (allow) reasons.push("guard passed: scoped, monitored, within thresholds");
 
-  return { allow, requireRollback, reasons };
+  const recommendedAction: GuardDecision["recommendedAction"] = allow
+    ? "proceed"
+    : requireRollback
+      ? "rollback"
+      : "hold";
+
+  return { allow, requireRollback, reasons, recommendedAction };
 }
 
 export interface RollbackEvidence {
