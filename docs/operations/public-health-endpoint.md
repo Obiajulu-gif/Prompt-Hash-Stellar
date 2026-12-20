@@ -129,6 +129,101 @@ the page; the two sections are independent.
   keep the panel and revert only `normalizeDependencyHealth`; the panel already
   degrades safely when the endpoint is missing.
 
+## Public dependency details (#1411)
+
+`GET /api/health`, and the serverless `api/health.ts` that shares the same
+monitor, now publish a few extra **optional, additive** fields per dependency.
+They let the status page say *how long* something has been broken, *whether it
+was retried*, and *what users will notice*.
+
+```json
+{
+  "name": "stellar_rpc",
+  "status": "down",
+  "critical": false,
+  "latencyMs": 2003,
+  "reason": "timeout",
+  "attempts": 2,
+  "checkedAt": "2026-12-20T10:05:00.000Z",
+  "since": "2026-12-20T10:00:00.000Z",
+  "lastHealthyAt": "2026-12-20T09:59:50.000Z",
+  "consecutiveFailures": 6,
+  "impact": "Purchases, new listings and unlock verification may fail. Please retry shortly.",
+  "affectedFeatures": ["purchase", "listing", "unlock"]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `attempts` | Attempts used in the last probe round. `1` is the first try; `2` means it was retried, which is the existing single 150 ms retry. |
+| `checkedAt` | When this dependency was last probed. |
+| `since` | First probe round at which the **current** status was observed. |
+| `lastHealthyAt` | Last probe round at which it was `up`. `null` means never seen up by this process. |
+| `consecutiveFailures` | Probe rounds in a row (including this one) that were not `up`. Resets to `0` on recovery. |
+| `impact` | Fixed user-facing sentence. Present only when not `up`. |
+| `affectedFeatures` | Product-area slugs that the dependency backs. |
+
+### What stays private
+
+- `impact` and `affectedFeatures` come from the static
+  `PUBLIC_DEPENDENCY_IMPACT` table in `publicHealth.ts`. They are **never**
+  derived from the error, so they cannot carry hostnames, IPs or connection
+  strings. Dependencies that are not in the table fall back to generic copy
+  and an empty feature list.
+- `toPublicHealth` copies an allow-list of fields. `detail` and `observed`
+  remain available only on `GET /api/health/details` (`health:read`).
+- History is updated only when a real probe round runs. Public callers still
+  cannot force a round, so the new fields do not add any probe load.
+
+### Client validation
+
+`normalizeDependencyHealth` validates each new field independently. A wrong
+type drops that one field, never the dependency.
+
+- `attempts` must be an integer from 1 to 10. `consecutiveFailures` must be a
+  non-negative integer.
+- Timestamps must parse as dates and be at most 40 characters.
+- `impact` must be 280 characters or fewer, and is kept only for unhealthy
+  dependencies.
+- Feature labels must match `^[a-z0-9_-]+$`, be at most 40 characters, and
+  at most 10 are kept.
+
+The panel renders `impact`, a summary such as "Unavailable for 5m · 3 failed
+checks in a row · retried 1×", and "Affects: …".
+
+### Edge cases
+
+| Case | Behaviour |
+| --- | --- |
+| Process restart / cold serverless instance | History restarts. `since` is the restart's first round and `lastHealthyAt` may be `null` ("not yet seen healthy"). Treat `since` as a lower bound. |
+| Multiple replicas | Each replica tracks its own history, so values can differ slightly between replicas behind a load balancer. |
+| Flapping dependency | `since` resets on every status change, and `consecutiveFailures` counts only the current non-`up` streak. |
+| `degraded` → `down` | Both are non-`up`, so `consecutiveFailures` keeps counting, but `since` moves to the first `down` round. |
+| A check is removed from configuration | Its history is dropped on the next round; history is bounded by the number of configured checks. |
+| `since` in the future (client clock skew) | The duration is omitted rather than shown as negative. |
+| Retried and recovered | `status: "up"` with `attempts: 2`; the page shows "recovered after 2 attempts". |
+| Older server without details | Fields are absent and the page renders exactly as before (#1179). |
+
+### Recovery and rollback
+
+- **Recovery** needs no action. The next probe round after a fix resets
+  `consecutiveFailures` to `0`, sets `lastHealthyAt`, moves `since` and drops
+  `impact`. `/api/health/details?refresh=true` applies it immediately.
+  `monitor.reset()` drops only the cached report and keeps history, so `since`
+  stays accurate; `monitor.resetHistory()` clears both.
+- **Rollback:** revert the `toPublicHealth` field copies, or the whole
+  `publicHealth.ts` change. Because every new field is optional, older and
+  newer clients keep working in either direction, and no data is stored.
+  To change user-facing copy, edit `PUBLIC_DEPENDENCY_IMPACT`; no client
+  release is needed.
+
+### Contract note (#1411)
+
+Purely additive. No existing field, status code or header changed. Clients
+that read only `name`, `status`, `critical`, `latencyMs` and `reason` see no
+difference. Strict-schema consumers that reject unknown keys must allow the
+new optional fields above.
+
 ## Tuning and rollback
 
 | Variable | Default | Meaning |

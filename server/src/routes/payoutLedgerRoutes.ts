@@ -1,6 +1,7 @@
 import express, { Request, Response } from "express";
 import connectDb from "../db/connectDb";
 import { requireAdminScope } from "../middleware/adminAuth";
+import { privilegedAnomalyGuard } from "../middleware/privilegedAnomalyGuard";
 import { requireIdempotency } from "../middleware/idempotency";
 import {
   recordLedgerEntry,
@@ -134,6 +135,11 @@ payoutLedgerRouter.get(
 payoutLedgerRouter.post(
   "/entry",
   requireAdminScope("payouts:write"),
+  // #1408: before requireIdempotency so a held 403 is never cached as the replay.
+  privilegedAnomalyGuard({
+    action: "payout_ledger_entry",
+    target: (req) => req.body?.creatorAddress,
+  }),
   requireIdempotency,
   async (req: Request, res: Response) => {
     try {

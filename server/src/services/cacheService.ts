@@ -247,18 +247,8 @@ export async function cacheDelPatternStrict(pattern: string): Promise<number> {
 
 export async function cacheDelPattern(pattern: string): Promise<void> {
   try {
- feat/bilal-1356-1357-1359-1360
-    const matcher = globToRegex(pattern);
-    localCache.invalidateWhere((key) => matcher.test(key));
-    const c = await getClient();
-    if (!c) return;
-    const keys = await c.keys(pattern);
-    if (keys.length > 0) {
-      await c.del(keys);
-    }
-
+    // Clears matching local LRU entries, then Redis (SCAN when available).
     await cacheDelPatternStrict(pattern);
- main
   } catch (err) {
     logger.debug("Cache delete pattern failed", {
       action: "cacheDelPattern",
@@ -417,7 +407,7 @@ async function collectBoundedRemoteKeys(
     const maxScanIterations = 25;
 
     for (let i = 0; i < maxScanIterations; i++) {
-      const page = await scanFn.call(c, cursor, {
+      const page: { cursor: string | number; keys: string[] } = await scanFn.call(c, cursor, {
         MATCH: pattern,
         COUNT: Math.min(100, Math.max(10, limit)),
       });

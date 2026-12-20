@@ -13,6 +13,12 @@
  *  - an older deployment that answers with the legacy `{ status: "ok" }`
  *    shape is treated as "dependency health not reported" instead of failing.
  *
+ * Public dependency details (#1411) — `attempts`, `checkedAt`, `since`,
+ * `lastHealthyAt`, `consecutiveFailures`, `impact`, `affectedFeatures` — are
+ * optional and validated field by field: a wrong type drops that field only,
+ * timestamps must parse, and `impact`/feature labels are length-capped plain
+ * text, so an older server (no details) and a misbehaving one both render.
+ *
  * The retry helper turns `Retry-After` into a bounded delay so the page backs
  * off during an outage instead of hammering the endpoint.
  *
@@ -41,7 +47,26 @@ export interface PublicDependency {
   critical: boolean;
   latencyMs: number;
   reason?: PublicReasonCode;
+  /** Attempts in the last probe round; > 1 means the check was retried. */
+  attempts?: number;
+  checkedAt?: string;
+  /** ISO time the current status was first observed. */
+  since?: string;
+  /** Last time the dependency was seen up; null when never seen up. */
+  lastHealthyAt?: string | null;
+  consecutiveFailures?: number;
+  impact?: string;
+  affectedFeatures?: string[];
 }
+
+/** Upper bounds so a misbehaving server cannot flood the page. */
+export const MAX_IMPACT_LENGTH = 280;
+export const MAX_FEATURE_LABEL_LENGTH = 40;
+export const MAX_AFFECTED_FEATURES = 10;
+/** Retries are bounded server-side; anything larger is not a real count. */
+export const MAX_REPORTED_ATTEMPTS = 10;
+/** Feature labels are machine slugs; anything else is dropped, never rendered. */
+const FEATURE_LABEL_PATTERN = /^[a-z0-9_-]+$/;
 
 export interface DependencyHealthView {
   status: OverallHealth;
@@ -102,7 +127,83 @@ function normalizeDependency(value: unknown): PublicDependency | null {
     dependency.reason = record.reason as PublicReasonCode;
   }
 
+  copyDetails(record, dependency);
   return dependency;
+}
+
+function isNonNegativeInteger(value: unknown, max: number): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
+}
+
+function isIsoTimestamp(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 40 && !Number.isNaN(Date.parse(value));
+}
+
+/** Copy the optional #1411 details, validating each field independently. */
+function copyDetails(record: Record<string, unknown>, dependency: PublicDependency): void {
+  if (isNonNegativeInteger(record.attempts, MAX_REPORTED_ATTEMPTS) && record.attempts >= 1) {
+    dependency.attempts = record.attempts;
+  }
+  if (isIsoTimestamp(record.checkedAt)) dependency.checkedAt = record.checkedAt;
+  if (isIsoTimestamp(record.since)) dependency.since = record.since;
+  if (record.lastHealthyAt === null) dependency.lastHealthyAt = null;
+  else if (isIsoTimestamp(record.lastHealthyAt)) dependency.lastHealthyAt = record.lastHealthyAt;
+  if (isNonNegativeInteger(record.consecutiveFailures, Number.MAX_SAFE_INTEGER)) {
+    dependency.consecutiveFailures = record.consecutiveFailures;
+  }
+  // Impact text is only meaningful for an unhealthy dependency.
+  if (
+    dependency.status !== "up" &&
+    typeof record.impact === "string" &&
+    record.impact.trim().length > 0 &&
+    record.impact.length <= MAX_IMPACT_LENGTH
+  ) {
+    dependency.impact = record.impact.trim();
+  }
+  if (Array.isArray(record.affectedFeatures)) {
+    const features = record.affectedFeatures
+      .filter(
+        (feature): feature is string =>
+          typeof feature === "string" &&
+          feature.length <= MAX_FEATURE_LABEL_LENGTH &&
+          FEATURE_LABEL_PATTERN.test(feature),
+      )
+      .slice(0, MAX_AFFECTED_FEATURES);
+    if (features.length > 0) dependency.affectedFeatures = features;
+  }
+}
+
+/**
+ * Human summary of how long a dependency has been unhealthy and whether the
+ * last check had to be retried, e.g. "Unavailable for 5m · 3 failed checks ·
+ * retried". Returns null for a healthy dependency with nothing to report.
+ */
+export function describeDependencyDetails(
+  dependency: PublicDependency,
+  nowMs: number = Date.now(),
+): string | null {
+  const parts: string[] = [];
+  if (dependency.status !== "up" && dependency.since) {
+    const elapsed = nowMs - Date.parse(dependency.since);
+    if (Number.isFinite(elapsed) && elapsed >= 0) {
+      parts.push(`${DEPENDENCY_STATUS_COPY[dependency.status]} for ${formatRetryDelay(elapsed)}`);
+    }
+  }
+  if (dependency.status !== "up" && (dependency.consecutiveFailures ?? 0) > 1) {
+    parts.push(`${dependency.consecutiveFailures} failed checks in a row`);
+  }
+  const attempts = dependency.attempts ?? 1;
+  if (attempts > 1) {
+    parts.push(
+      dependency.status === "up"
+        ? `recovered after ${attempts} attempts`
+        : `retried ${attempts - 1}×`,
+    );
+  }
+  if (dependency.status !== "up" && dependency.lastHealthyAt === null) {
+    parts.push("not yet seen healthy");
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 /**

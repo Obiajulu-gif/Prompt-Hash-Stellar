@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import {
   DEPENDENCY_STATUS_COPY,
   OVERALL_HEALTH_COPY,
+  describeDependencyDetails,
   formatRetryDelay,
   hasCriticalOutage,
   normalizeDependencyHealth,
@@ -54,6 +55,8 @@ export interface DependencyHealthPanelProps {
   fallbackRetryMs?: number;
   /** Injected fetch for tests. */
   fetchImpl?: typeof fetch;
+  /** Injected clock for tests (used for "unavailable for 5m"). */
+  now?: () => number;
 }
 
 /**
@@ -68,6 +71,7 @@ export function DependencyHealthPanel({
   endpoint = "/api/health",
   fallbackRetryMs,
   fetchImpl,
+  now = Date.now,
 }: DependencyHealthPanelProps) {
   const [view, setView] = useState<DependencyHealthView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -216,9 +220,12 @@ export function DependencyHealthPanel({
           ) : view.dependencies.length === 0 ? (
             <p className="text-sm text-slate-400">No dependencies were reported.</p>
           ) : (
-            view.dependencies.map((dependency) => (
+            view.dependencies.map((dependency) => {
+              const details = describeDependencyDetails(dependency, now());
+              return (
               <div
                 key={dependency.name}
+                data-testid={`dependency-${dependency.name}`}
                 className="flex flex-wrap items-center gap-4 rounded-xl border border-white/10 bg-white/[0.03] px-5 py-4"
               >
                 <DependencyIcon status={dependency.status} />
@@ -230,6 +237,15 @@ export function DependencyHealthPanel({
                     {dependency.critical ? "Critical" : "Non-critical"}
                     {dependency.reason ? ` · ${dependency.reason}` : ""}
                   </p>
+                  {dependency.impact && (
+                    <p className="mt-1 text-xs text-amber-100">{dependency.impact}</p>
+                  )}
+                  {details && <p className="mt-1 text-xs text-slate-400">{details}</p>}
+                  {dependency.affectedFeatures && dependency.affectedFeatures.length > 0 && (
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Affects: {dependency.affectedFeatures.join(", ")}
+                    </p>
+                  )}
                 </div>
                 <span className="text-xs tabular-nums text-slate-400">
                   {dependency.latencyMs} ms
@@ -238,7 +254,8 @@ export function DependencyHealthPanel({
                   {DEPENDENCY_STATUS_COPY[dependency.status]}
                 </Badge>
               </div>
-            ))
+              );
+            })
           )}
         </>
       ) : null}
