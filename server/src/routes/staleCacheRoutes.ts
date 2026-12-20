@@ -1,20 +1,17 @@
 import express from "express";
 import { detectStaleCache, buildPromptSourceVersions } from "../services/staleCacheService";
 import {
- feat/bilal-1356-1357-1359-1360
   DEFAULT_MAX_INVALIDATION_KEYS,
   MAX_INVALIDATION_KEYS_CAP,
   invalidateCacheBounded,
 } from "../services/cacheService";
-import { requireAdminScope } from "../middleware/adminAuth";
-
+import {
   reconcileSourceAndCache,
   CacheReconciliationError,
   CACHE_RECONCILE_WRITE_SCOPE,
   type SourceStateSnapshot,
 } from "../services/cacheReconciliationService";
 import { requireAdminScope, type AdminRequest } from "../middleware/adminAuth";
- main
 
 export const staleCacheRouter = express.Router();
 
@@ -97,7 +94,6 @@ staleCacheRouter.get(
 );
 
 /**
- feat/bilal-1356-1357-1359-1360
  * POST /api/stale-cache/invalidate
  * Bounded cache invalidation endpoint (#1356).
  * Enforces admin `cache:write` authorization, key-prefix allowlist, and explicit
@@ -174,7 +170,9 @@ staleCacheRouter.post(
       });
     }
   },
+);
 
+/**
  * POST /api/stale-cache/reconcile
  * Reconcile authoritative source snapshots against cached entries (Issue #1118).
  */
@@ -222,6 +220,5 @@ staleCacheRouter.post(
         error: err instanceof Error ? err.message : "Failed to reconcile cache",
       });
     }
-  }
- main
+  },
 );

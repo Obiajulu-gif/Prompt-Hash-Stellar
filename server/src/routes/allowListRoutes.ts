@@ -1,5 +1,6 @@
 import { Router, type Response } from "express";
 import { requireAdminScope, type AdminRequest } from "../middleware/adminAuth";
+import { privilegedAnomalyGuard } from "../middleware/privilegedAnomalyGuard";
 import { rateLimit } from "../middleware/rateLimiter";
 import { recordAuditEvent } from "../services/auditTrail";
 import {
@@ -100,7 +101,7 @@ allowListRouter.post("/check", requireAdminScope("allowlist:read"), (req: AdminR
   );
 });
 
-allowListRouter.put("/override", allowListOverrideLimiter, requireAdminScope("allowlist:write"), (req: AdminRequest, res: Response) => {
+allowListRouter.put("/override", allowListOverrideLimiter, requireAdminScope("allowlist:write"), privilegedAnomalyGuard({ action: "allowlist_override", target: () => "allow_list_override" }), (req: AdminRequest, res: Response) => {
   const { mode, hostAllowLists, reason } = req.body ?? {};
   if (typeof reason !== "string" || reason.trim().length < 4) {
     return res.status(400).json({ error: "A reason (at least 4 characters) is required for allow-list overrides." });
@@ -145,7 +146,7 @@ allowListRouter.put("/override", allowListOverrideLimiter, requireAdminScope("al
   return res.json(describeAllowListPolicies());
 });
 
-allowListRouter.delete("/override", allowListOverrideLimiter, requireAdminScope("allowlist:write"), (req: AdminRequest, res: Response) => {
+allowListRouter.delete("/override", allowListOverrideLimiter, requireAdminScope("allowlist:write"), privilegedAnomalyGuard({ action: "allowlist_override_clear", target: () => "allow_list_override" }), (req: AdminRequest, res: Response) => {
   const beforeState = getRuntimeAllowListOverride();
   const actor = req.admin?.sub ?? "admin";
   const reason = typeof req.body?.reason === "string" && req.body.reason.trim() ? req.body.reason.trim() : "Rollback runtime allow-list override";

@@ -1,6 +1,7 @@
 import express, { Request, Response } from "express";
 import connectDb from "../db/connectDb";
 import { requireAdminScope } from "../middleware/adminAuth";
+import { privilegedAnomalyGuard } from "../middleware/privilegedAnomalyGuard";
 import { requireSupportAccess } from "../middleware/supportAccess";
 import {
   SupportAccessError,
@@ -23,6 +24,10 @@ export const supportAccessRouter = express.Router();
 supportAccessRouter.post(
   "/grants",
   requireAdminScope("support:grant"),
+  privilegedAnomalyGuard({
+    action: "support_access_grant",
+    target: (req) => req.body?.targetWallet,
+  }),
   async (req: Request, res: Response) => {
     try {
       await connectDb();

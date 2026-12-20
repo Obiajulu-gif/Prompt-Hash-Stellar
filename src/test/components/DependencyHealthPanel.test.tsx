@@ -195,4 +195,46 @@ describe("DependencyHealthPanel (#1179)", () => {
       screen.getByText("This deployment does not report dependency-level health."),
     ).toBeTruthy();
   });
+
+  it("public details (#1411): renders impact, outage duration and retries", async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse(
+        {
+          status: "down",
+          cached: true,
+          dependencies: [
+            {
+              name: "stellar_rpc",
+              status: "down",
+              critical: true,
+              latencyMs: 2003,
+              reason: "timeout",
+              attempts: 3,
+              since: "2026-11-21T10:00:00.000Z",
+              lastHealthyAt: "2026-11-21T09:59:30.000Z",
+              consecutiveFailures: 2,
+              impact: "Purchases, new listings and unlock verification may fail. Please retry shortly.",
+              affectedFeatures: ["purchase", "listing", "unlock"],
+            },
+            { name: "database", status: "up", critical: true, latencyMs: 3, attempts: 1 },
+          ],
+        },
+        503,
+        { "Retry-After": "30" },
+      ),
+    ) as unknown as typeof fetch;
+
+    renderPanel(fetchImpl, { now: () => Date.parse("2026-11-21T10:02:00.000Z") });
+
+    const row = await screen.findByTestId("dependency-stellar_rpc");
+    expect(row.textContent).toContain(
+      "Purchases, new listings and unlock verification may fail. Please retry shortly.",
+    );
+    expect(row.textContent).toContain("Unavailable for 2m · 2 failed checks in a row · retried 2×");
+    expect(row.textContent).toContain("Affects: purchase, listing, unlock");
+
+    const healthy = screen.getByTestId("dependency-database");
+    expect(healthy.textContent).not.toContain("Affects:");
+    expect(healthy.textContent).not.toMatch(/retried|failed checks/);
+  });
 });
