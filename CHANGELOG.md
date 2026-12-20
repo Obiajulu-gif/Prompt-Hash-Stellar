@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+#### Anomaly detection for suspicious high-impact privileged actions (#1408)
+- Admin principals are now scored (0–100) on payout-ledger writes, entitlement
+  revocations, support-access grants and allow-list overrides. The signals are
+  action bursts, target fan-out, new source IPs, recent admin-auth denials,
+  failure streaks, first use of an action, and optional off-hours. Each signal
+  is explained in the response, the structured log and the audit trail.
+- `PRIVILEGED_ANOMALY_MODE` = `off` | `shadow` (default) | `enforce`. In
+  `enforce`, corroborated holds return `403 PRIVILEGED_ACTION_HELD` until a
+  *different* admin approves. The caller then retries once with
+  `X-Anomaly-Approval`; the approval is one-shot, bound to the held action and
+  expires after 15 min.
+- New review API under `/api/admin/privileged-anomalies` (`anomaly:read` /
+  `anomaly:write`) and five additive audit actions. See
+  `docs/privileged-action-anomaly-detection.md`.
+
+#### Public status dependency health details (#1411)
+- `GET /api/health` dependencies now include optional `attempts`, `checkedAt`,
+  `since`, `lastHealthyAt`, `consecutiveFailures`, and fixed user-facing
+  `impact` / `affectedFeatures` copy. Raw error detail is still never
+  published.
+- The `/status` dependency panel shows outage duration, retry information and
+  impact. Each new field is validated independently, so older and malformed
+  servers still render. See `docs/operations/public-health-endpoint.md`.
+- Resolved leftover merge-conflict markers in
+  `server/src/routes/staleCacheRoutes.ts` and
+  `server/src/services/cacheService.ts` that stopped the server compiling
+  (needed to run the #1408/#1411 suites).
+
 #### Dependency-aware public health on the status page (#1179)
 - The `/status` page now renders dependency-aware readiness from
   `GET /api/health`: one row per dependency with status, criticality, latency

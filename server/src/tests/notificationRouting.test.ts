@@ -4,6 +4,10 @@ vi.mock("../services/auditTrail", () => ({
   recordAuditEvent: vi.fn().mockResolvedValue(undefined),
 }));
 
+vi.mock("../services/notificationDeliveryReceipts", () => ({
+  openDeliveryReceiptsForNotification: vi.fn().mockResolvedValue([]),
+}));
+
 vi.mock("../models/Notification", () => ({
   default: {
     create: vi.fn(),

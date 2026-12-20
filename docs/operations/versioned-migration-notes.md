@@ -102,3 +102,8 @@ If a migration fails mid-run or post-check invariants fail:
 2. Restore modified records from the pre-migration snapshot using record IDs.
 3. Verify canonical restoration using `verifyRollbackEquivalence` (or `POST /api/admin/schema-migrations/verify-rollback`) and confirm the restored snapshot's fingerprint matches the pre-migration fingerprint.
 4. Keep dual-read support for `image`, `price`, `isActive`, and `listingStatus` active in v2 until rollback recovery is complete.
+
+### 5.5 Authorization & Fail-Closed Guardrails
+- Unauthenticated requests or tokens without `role: "admin"` are rejected with `401` (`authorization_required`) before any fixture or snapshot evaluation runs.
+- Authenticated admin tokens missing the required scope (`schema:read` for `GET` matrix/fixture routes, `schema:write` for `POST` evaluate/verify-rollback routes) are rejected with `403` (`insufficient_scope`).
+- Invalid fixture names, non-array record payloads, or invalid `toVersion` parameters fail closed with `400` and return structured remediation guidance.

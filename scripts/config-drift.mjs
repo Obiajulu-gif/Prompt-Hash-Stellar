@@ -66,6 +66,7 @@ export const REQUIRED_KEYS = [
 /** Optional safety controls: compare only when configured in any profile. */
 export const OPTIONAL_MATCH_KEYS = [
   "ABUSE_RISK_MODE",
+  "PRIVILEGED_ANOMALY_MODE",
   "ALLOWLIST_MODE",
   "LOG_LEVEL",
   "PUBLIC_STELLAR_ENTITLEMENT_QUORUM",

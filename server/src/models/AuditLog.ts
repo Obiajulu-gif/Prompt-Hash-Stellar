@@ -78,6 +78,12 @@ export const AUDIT_ACTIONS = [
   "abuse_risk_decision",
   "abuse_risk_review_resolved",
   "abuse_risk_subject_reset",
+  // privileged-action anomaly detection (#1408)
+  "privileged_anomaly_detected",
+  "privileged_anomaly_resolved",
+  "privileged_anomaly_approval_used",
+  "privileged_anomaly_approval_refused",
+  "privileged_anomaly_baseline_reset",
   // adaptive step-up verification (#901)
   "step_up_verified",
   "step_up_failed",
@@ -105,6 +111,8 @@ export const AUDIT_ACTIONS = [
   "maintainer_grant_denied",
   // webhook/notification deduplication recovery (#1180)
   "webhook_dedupe_released",
+  // notification delivery receipt retry (#1344)
+  "notification_delivery_retried",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

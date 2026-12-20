@@ -17,6 +17,13 @@
  * of health checks (or an attacker hammering the public endpoint) produces at
  * most one probe round per TTL against the dependencies.
  *
+ * Public dependency details (#1411): every published dependency also carries
+ * its retry `attempts`, when it was checked, how long it has held its current
+ * status (`since`, `lastHealthyAt`, `consecutiveFailures`), and a fixed,
+ * user-facing `impact` message with the features it affects. History is
+ * tracked by the monitor across probe rounds; impact text comes from a static
+ * table and is never derived from raw error detail.
+ *
  * See docs/operations/public-health-endpoint.md.
  */
 
@@ -43,6 +50,19 @@ export interface HealthCheckDefinition {
   run: () => Promise<CheckResult>;
 }
 
+/**
+ * How long a dependency has held its current status, as observed by this
+ * process (#1411). Reset on restart, so `since` is a lower bound.
+ */
+export interface DependencyHistory {
+  /** First check (ISO time) at which the current status was observed. */
+  since: string;
+  /** Most recent check at which the dependency was `up`; null if never seen up. */
+  lastHealthyAt: string | null;
+  /** Probe rounds in a row (including this one) that were not `up`. */
+  consecutiveFailures: number;
+}
+
 export interface CheckOutcome {
   name: string;
   critical: boolean;
@@ -53,6 +73,8 @@ export interface CheckOutcome {
   reason?: PublicReasonCode;
   observed?: Record<string, unknown>;
   checkedAt: string;
+  /** Attached by `createHealthMonitor`; absent for a one-off evaluation. */
+  history?: DependencyHistory;
 }
 
 export interface HealthReport {
@@ -67,6 +89,58 @@ export interface PublicDependency {
   critical: boolean;
   latencyMs: number;
   reason?: PublicReasonCode;
+  // --- Additive public details (#1411). Older clients ignore them. ---
+  /** Attempts used in the last round: 1 = first try, 2+ = it was retried. */
+  attempts?: number;
+  checkedAt?: string;
+  since?: string;
+  lastHealthyAt?: string | null;
+  consecutiveFailures?: number;
+  /** Fixed user-facing impact text; only present when not `up`. */
+  impact?: string;
+  /** Product areas this dependency backs (fixed list, never derived from errors). */
+  affectedFeatures?: string[];
+}
+
+export interface PublicDependencyImpact {
+  affectedFeatures: string[];
+  degraded: string;
+  down: string;
+}
+
+/**
+ * Static, reviewed public impact copy (#1411). The text is written for end
+ * users and must never contain hostnames, error text, or configuration.
+ * Unknown dependencies fall back to `GENERIC_DEPENDENCY_IMPACT`.
+ */
+export const PUBLIC_DEPENDENCY_IMPACT: Readonly<Record<string, PublicDependencyImpact>> = {
+  database: {
+    affectedFeatures: ["marketplace", "library", "unlock"],
+    degraded: "Marketplace pages, your library and prompt unlocks may be slow.",
+    down: "Marketplace pages, your library and prompt unlocks are temporarily unavailable.",
+  },
+  indexer: {
+    affectedFeatures: ["marketplace", "search"],
+    degraded: "New listings and purchases may take a few minutes to appear.",
+    down: "Marketplace listings and purchase history may be out of date.",
+  },
+  stellar_rpc: {
+    affectedFeatures: ["purchase", "listing", "unlock"],
+    degraded: "Purchases, new listings and unlock verification may be slow.",
+    down: "Purchases, new listings and unlock verification may fail. Please retry shortly.",
+  },
+};
+
+export const GENERIC_DEPENDENCY_IMPACT: PublicDependencyImpact = {
+  affectedFeatures: [],
+  degraded: "Features that rely on this service may be slow.",
+  down: "Features that rely on this service may be unavailable.",
+};
+
+export function publicImpactFor(name: string): PublicDependencyImpact {
+  return Object.prototype.hasOwnProperty.call(PUBLIC_DEPENDENCY_IMPACT, name)
+    ? PUBLIC_DEPENDENCY_IMPACT[name]
+    : GENERIC_DEPENDENCY_IMPACT;
 }
 
 export interface PublicHealth {
@@ -154,6 +228,32 @@ export async function evaluateHealth(
   };
 }
 
+/**
+ * Fold one probe round into the per-dependency history (#1411). Pure: returns
+ * a new map holding only the dependencies present in `outcomes`, so a check
+ * that is removed from the configuration cannot leave stale history behind
+ * (the map is bounded by the number of configured checks).
+ *
+ * Time O(n), space O(n) for n dependencies.
+ */
+export function advanceDependencyHistory(
+  previous: ReadonlyMap<string, DependencyHistory & { status: DependencyStatus }>,
+  outcomes: CheckOutcome[],
+): Map<string, DependencyHistory & { status: DependencyStatus }> {
+  const next = new Map<string, DependencyHistory & { status: DependencyStatus }>();
+  for (const outcome of outcomes) {
+    const prior = previous.get(outcome.name);
+    const isUp = outcome.status === "up";
+    next.set(outcome.name, {
+      status: outcome.status,
+      since: prior && prior.status === outcome.status ? prior.since : outcome.checkedAt,
+      lastHealthyAt: isUp ? outcome.checkedAt : (prior?.lastHealthyAt ?? null),
+      consecutiveFailures: isUp ? 0 : (prior?.consecutiveFailures ?? 0) + 1,
+    });
+  }
+  return next;
+}
+
 /** Strip everything an unauthenticated caller must not see. */
 export function toPublicHealth(report: HealthReport, cached: boolean): PublicHealth {
   return {
@@ -161,14 +261,27 @@ export function toPublicHealth(report: HealthReport, cached: boolean): PublicHea
     checkedAt: report.checkedAt,
     cached,
     dependencies: report.dependencies.map((dep) => {
+      const impact = publicImpactFor(dep.name);
       const base: PublicDependency = {
         name: dep.name,
         status: dep.status,
         critical: dep.critical,
         latencyMs: dep.latencyMs,
       };
-      if (dep.status === "up") return base;
-      return { ...base, reason: dep.reason ?? toPublicReason(dep.detail ?? "") };
+      if (dep.status !== "up") {
+        base.reason = dep.reason ?? toPublicReason(dep.detail ?? "");
+      }
+      // Only allow-listed fields are copied: `detail` and `observed` stay internal.
+      base.attempts = dep.attempts;
+      if (dep.checkedAt) base.checkedAt = dep.checkedAt;
+      if (dep.history) {
+        base.since = dep.history.since;
+        base.lastHealthyAt = dep.history.lastHealthyAt;
+        base.consecutiveFailures = dep.history.consecutiveFailures;
+      }
+      base.affectedFeatures = [...impact.affectedFeatures];
+      if (dep.status !== "up") base.impact = impact[dep.status];
+      return base;
     }),
   };
 }
@@ -192,6 +305,7 @@ export function createHealthMonitor(options: HealthMonitorOptions) {
   const now = options.now ?? Date.now;
   let last: { report: HealthReport; at: number } | null = null;
   let inFlight: Promise<HealthReport> | null = null;
+  let history = new Map<string, DependencyHistory & { status: DependencyStatus }>();
 
   async function evaluate(force = false): Promise<{ report: HealthReport; cached: boolean }> {
     if (!force && last && now() - last.at < options.cacheTtlMs) {
@@ -200,8 +314,25 @@ export function createHealthMonitor(options: HealthMonitorOptions) {
     if (!inFlight) {
       inFlight = evaluateHealth(options.checks(), options.runOptions)
         .then((report) => {
-          last = { report, at: now() };
-          return report;
+          history = advanceDependencyHistory(history, report.dependencies);
+          const withHistory: HealthReport = {
+            ...report,
+            dependencies: report.dependencies.map((dep) => {
+              const entry = history.get(dep.name);
+              return entry
+                ? {
+                    ...dep,
+                    history: {
+                      since: entry.since,
+                      lastHealthyAt: entry.lastHealthyAt,
+                      consecutiveFailures: entry.consecutiveFailures,
+                    },
+                  }
+                : dep;
+            }),
+          };
+          last = { report: withHistory, at: now() };
+          return withHistory;
         })
         .finally(() => {
           inFlight = null;
@@ -212,8 +343,14 @@ export function createHealthMonitor(options: HealthMonitorOptions) {
 
   return {
     evaluate,
+    /** Drop the cached report. History is kept so `since` stays accurate. */
     reset() {
       last = null;
+    },
+    /** Drop the cached report and all dependency history (tests, rollback). */
+    resetHistory() {
+      last = null;
+      history = new Map();
     },
   };
 }

@@ -27,6 +27,10 @@ import {
   runCheck,
   stellarRpcCheck,
   toPublicHealth,
+  advanceDependencyHistory,
+  publicImpactFor,
+  GENERIC_DEPENDENCY_IMPACT,
+  PUBLIC_DEPENDENCY_IMPACT,
   type CheckResult,
   type HealthCheckDefinition,
 } from "../services/publicHealth";
@@ -121,13 +125,101 @@ describe("toPublicHealth", () => {
     const serialized = JSON.stringify(view);
     expect(serialized).not.toContain("mongo-primary");
     expect(serialized).not.toContain("27017");
+    // The pre-#1411 fields are unchanged; #1411 only adds allow-listed details.
     expect(view.dependencies[0]).toEqual({
       name: "database",
       status: "down",
       critical: true,
       latencyMs: 12,
       reason: "unreachable",
+      attempts: 2,
+      affectedFeatures: ["marketplace", "library", "unlock"],
+      impact: "Marketplace pages, your library and prompt unlocks are temporarily unavailable.",
     });
+    expect(view.dependencies[0]).not.toHaveProperty("detail");
+    expect(view.dependencies[0]).not.toHaveProperty("observed");
+  });
+
+  it("publishes history and impact without echoing anything from the raw error (#1411)", () => {
+    const view = toPublicHealth(
+      {
+        status: "degraded",
+        checkedAt: "2026-01-01T00:01:00.000Z",
+        dependencies: [
+          {
+            name: "stellar_rpc",
+            critical: false,
+            status: "down",
+            latencyMs: 2003,
+            attempts: 2,
+            detail: "timed out after 2000ms talking to rpc.internal:8000",
+            checkedAt: "2026-01-01T00:01:00.000Z",
+            history: {
+              since: "2026-01-01T00:00:00.000Z",
+              lastHealthyAt: "2026-01-01T00:00:00.000Z",
+              consecutiveFailures: 3,
+            },
+          },
+          {
+            name: "search_cluster",
+            critical: false,
+            status: "up",
+            latencyMs: 5,
+            attempts: 1,
+            checkedAt: "2026-01-01T00:01:00.000Z",
+          },
+        ],
+      },
+      true,
+    );
+    expect(JSON.stringify(view)).not.toContain("rpc.internal");
+    expect(view.dependencies[0]).toMatchObject({
+      reason: "timeout",
+      attempts: 2,
+      checkedAt: "2026-01-01T00:01:00.000Z",
+      since: "2026-01-01T00:00:00.000Z",
+      lastHealthyAt: "2026-01-01T00:00:00.000Z",
+      consecutiveFailures: 3,
+      impact: PUBLIC_DEPENDENCY_IMPACT.stellar_rpc.down,
+      affectedFeatures: ["purchase", "listing", "unlock"],
+    });
+    // Healthy dependencies carry no impact text; unknown ones get no feature list.
+    expect(view.dependencies[1]).not.toHaveProperty("impact");
+    expect(view.dependencies[1].affectedFeatures).toEqual([]);
+    expect(publicImpactFor("__proto__")).toBe(GENERIC_DEPENDENCY_IMPACT);
+  });
+});
+
+describe("advanceDependencyHistory (#1411)", () => {
+  const outcome = (status: "up" | "degraded" | "down", checkedAt: string) => ({
+    name: "database",
+    critical: true,
+    status,
+    latencyMs: 1,
+    attempts: 1,
+    checkedAt,
+  });
+
+  it("tracks since, lastHealthyAt and consecutive failures across rounds", () => {
+    let h = advanceDependencyHistory(new Map(), [outcome("up", "t1")]);
+    expect(h.get("database")).toMatchObject({ since: "t1", lastHealthyAt: "t1", consecutiveFailures: 0 });
+
+    h = advanceDependencyHistory(h, [outcome("down", "t2")]);
+    h = advanceDependencyHistory(h, [outcome("down", "t3")]);
+    expect(h.get("database")).toMatchObject({ since: "t2", lastHealthyAt: "t1", consecutiveFailures: 2 });
+
+    // down → degraded is a status change (new `since`) but still not healthy.
+    h = advanceDependencyHistory(h, [outcome("degraded", "t4")]);
+    expect(h.get("database")).toMatchObject({ since: "t4", lastHealthyAt: "t1", consecutiveFailures: 3 });
+
+    h = advanceDependencyHistory(h, [outcome("up", "t5")]);
+    expect(h.get("database")).toMatchObject({ since: "t5", lastHealthyAt: "t5", consecutiveFailures: 0 });
+  });
+
+  it("reports lastHealthyAt null when never seen up, and drops removed checks", () => {
+    const h = advanceDependencyHistory(new Map(), [outcome("down", "t1")]);
+    expect(h.get("database")!.lastHealthyAt).toBeNull();
+    expect(advanceDependencyHistory(h, []).size).toBe(0);
   });
 });
 
@@ -283,6 +375,53 @@ describe("health HTTP surface", () => {
     });
     expect(details.status).toBe(503);
     expect(details.body.dependencies[0].detail).toContain("10.1.2.3");
+  });
+
+  it("public details (#1411): retries, history and impact are published; internals are not", async () => {
+    monitor.resetHistory();
+    results.database = { status: "up" };
+    await jsonCall(http.baseUrl, "/api/health/details?refresh=true", { headers: { "x-test-admin": "health:read" } });
+
+    results.database = new Error("connect ECONNREFUSED 10.1.2.3:27017");
+    await jsonCall(http.baseUrl, "/api/health/details?refresh=true", { headers: { "x-test-admin": "health:read" } });
+    await jsonCall(http.baseUrl, "/api/health/details?refresh=true", { headers: { "x-test-admin": "health:read" } });
+
+    const res = await jsonCall(http.baseUrl, "/api/health");
+    expect(res.status).toBe(503);
+    const db = res.body.dependencies[0];
+    expect(db).toMatchObject({
+      name: "database",
+      status: "down",
+      reason: "unreachable",
+      attempts: 2,
+      consecutiveFailures: 2,
+      impact: expect.stringContaining("temporarily unavailable"),
+      affectedFeatures: ["marketplace", "library", "unlock"],
+    });
+    expect(Date.parse(db.lastHealthyAt)).toBeLessThanOrEqual(Date.parse(db.since));
+    expect(JSON.stringify(res.body)).not.toContain("10.1.2.3");
+    expect(db).not.toHaveProperty("detail");
+
+    // Operators see the same history plus the raw detail.
+    const details = await jsonCall(http.baseUrl, "/api/health/details", {
+      headers: { "x-test-admin": "health:read" },
+    });
+    expect(details.body.dependencies[0].history).toMatchObject({ consecutiveFailures: 2 });
+    expect(details.body.dependencies[0].detail).toContain("10.1.2.3");
+
+    // Recovery resets the streak and moves lastHealthyAt forward.
+    results.database = { status: "up" };
+    await jsonCall(http.baseUrl, "/api/health/details?refresh=true", { headers: { "x-test-admin": "health:read" } });
+    const recovered = (await jsonCall(http.baseUrl, "/api/health")).body.dependencies[0];
+    expect(recovered).toMatchObject({ status: "up", consecutiveFailures: 0 });
+    expect(recovered).not.toHaveProperty("impact");
+    expect(recovered.lastHealthyAt).toBe(recovered.since);
+  });
+
+  it("public callers cannot force a probe round with ?refresh=true", async () => {
+    await jsonCall(http.baseUrl, "/api/health");
+    const res = await jsonCall(http.baseUrl, "/api/health?refresh=true");
+    expect(res.body.cached).toBe(true);
   });
 
   it("liveness never touches dependencies", async () => {

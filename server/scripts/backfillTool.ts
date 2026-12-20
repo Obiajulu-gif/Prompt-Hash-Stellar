@@ -5,12 +5,18 @@
  *   ts-node scripts/backfillTool.ts --job <name> [options]
  *
  * Options:
- *   --job <name>          Required. One of the jobs listed by the tool.
- *   --confirm             Write changes. Without it the tool is a dry run.
- *   --batch-size <n>      Records per page (default 100).
- *   --max <n>             Stop after scanning n records in this run.
- *   --checkpoint <file>   Checkpoint file (default backfill-checkpoints/<job>.json).
- *   --restart             Ignore the existing checkpoint and start from the first record.
+ *   --job <name>            Required. One of the jobs listed by the tool.
+ *   --confirm               Write changes. Without it the tool is a dry run.
+ *   --batch-size <n>        Records per page (default 100).
+ *   --max <n>               Stop after scanning n records in this run.
+ *   --checkpoint <file>     Checkpoint file (default backfill-checkpoints/<job>.json)
+ *                           or checkpoint directory when --migration-id is used.
+ *   --restart               Ignore the existing checkpoint and start from the first record.
+ *   --migration-id <id>     Enable migration-scoped checkpoints, leasing, retry & rollback (#1407).
+ *   --schema-version <n>    Target schema version for migration checkpoints (default 2).
+ *   --retry-failed          Retry previously failed records on a migration checkpoint.
+ *   --rollback              Roll back applied changes recorded in the checkpoint undo log.
+ *   --actor <id>            Operator identity recorded in audit trail (default cli-operator).
  *
  * Environment:
  *   MONGODB_URI           MongoDB connection string.
@@ -29,10 +35,50 @@ import {
   fileCheckpointStore,
   runBackfill,
 } from "../src/services/backfillEngine";
+import {
+  FileMigrationBackfillCheckpointStore,
+  MigrationBackfillCheckpointManager,
+  type MigrationBackfillActor,
+  type MigrationBackfillJob,
+} from "../src/services/migrationBackfillCheckpoints";
 import { PromptCollection, promptReadFillsJob } from "../src/services/backfillJobs";
 
-const JOBS: Record<string, () => BackfillJob> = {
-  "prompt-read-fills": () => promptReadFillsJob(Prompt as unknown as PromptCollection),
+function buildPromptMigrationJob(): MigrationBackfillJob {
+  const collection = Prompt as unknown as PromptCollection & {
+    findById?: (id: string) => { lean: () => Promise<Record<string, unknown> | null> };
+  };
+  const base = promptReadFillsJob(collection);
+  return {
+    ...base,
+    async fetchById(id) {
+      if (typeof collection.findById === "function") {
+        const doc = await collection.findById(id).lean();
+        return doc ? { id: String(doc._id), data: doc } : null;
+      }
+      const docs = (await collection.find({ _id: id }).limit(1).lean()) as Array<
+        Record<string, unknown>
+      >;
+      return docs[0] ? { id: String(docs[0]._id), data: docs[0] } : null;
+    },
+    async revert(recordId, before) {
+      const setFields: Record<string, unknown> = {};
+      const unsetFields: Record<string, ""> = {};
+      for (const [key, value] of Object.entries(before)) {
+        if (value === null || value === undefined) unsetFields[key] = "";
+        else setFields[key] = value;
+      }
+      const update: Record<string, unknown> = {};
+      if (Object.keys(setFields).length > 0) update.$set = setFields;
+      if (Object.keys(unsetFields).length > 0) update.$unset = unsetFields;
+      if (Object.keys(update).length > 0) {
+        await collection.updateOne({ _id: recordId }, update);
+      }
+    },
+  };
+}
+
+const JOBS: Record<string, () => MigrationBackfillJob> = {
+  "prompt-read-fills": () => buildPromptMigrationJob(),
 };
 
 const args = process.argv.slice(2);
@@ -78,8 +124,65 @@ async function main(): Promise<number> {
       : `[backfill] WRITING changes for "${jobName}". Checkpoint: ${checkpointPath}`,
   );
 
+  const migrationId = readOption("migration-id");
+  const schemaVersion = parsePositiveInt(readOption("schema-version"), 2, "schema-version");
+  const retryFailed = hasFlag("retry-failed");
+  const rollback = hasFlag("rollback");
+  const actorId = readOption("actor") ?? process.env.BACKFILL_OPERATOR_ID ?? "cli-operator";
+
   await mongoose.connect(uri);
   try {
+    if (migrationId) {
+      const checkpointDir =
+        readOption("checkpoint") ??
+        path.resolve(process.cwd(), "backfill-checkpoints", "migrations");
+      const store = new FileMigrationBackfillCheckpointStore(checkpointDir);
+      const manager = new MigrationBackfillCheckpointManager(store);
+      const actor: MigrationBackfillActor = {
+        sub: actorId,
+        role: "admin",
+        scopes: rollback
+          ? ["migration:backfill:read", "migration:backfill:write", "migration:backfill:rollback"]
+          : ["migration:backfill:read", "migration:backfill:write"],
+      };
+      const checkpointId = `${migrationId}:${jobName}`;
+      const existing = await store.get(checkpointId);
+      if (!existing && !rollback) {
+        await manager.createCheckpoint(
+          {
+            checkpointId,
+            migrationId,
+            jobName,
+            targetSchemaVersion: schemaVersion,
+            batchSize,
+          },
+          actor,
+        );
+      }
+
+      if (rollback) {
+        const report = await manager.rollbackCheckpoint(checkpointId, JOBS[jobName](), actor, {
+          dryRun,
+          maxRecords,
+        });
+        console.log(JSON.stringify(report, null, 2));
+        return report.failed > 0 ? 1 : 0;
+      }
+
+      if (retryFailed) {
+        const report = await manager.retryFailedRecords(checkpointId, JOBS[jobName](), actor);
+        console.log(JSON.stringify(report, null, 2));
+        return report.failed > 0 || report.exhausted > 0 ? 1 : 0;
+      }
+
+      const report = await manager.runOrResume(checkpointId, JOBS[jobName](), actor, {
+        dryRun,
+        maxRecords,
+      });
+      console.log(JSON.stringify(report, null, 2));
+      return report.failed > 0 || report.unresolvedFailures > 0 ? 1 : 0;
+    }
+
     const report = await runBackfill(JOBS[jobName](), fileCheckpointStore(checkpointPath), {
       dryRun,
       batchSize,

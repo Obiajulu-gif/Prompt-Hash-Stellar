@@ -149,7 +149,13 @@ featureFlagRouter.patch(
   requireAdminScope("flags:write"),
   async (req: AdminRequest, res: Response) => {
     const name = String(req.params.name);
-    const { rolloutHealth, ...patch } = req.body ?? {};
+    const {
+      rolloutHealth,
+      rolloutEnvironment,
+      stagingSoaked,
+      lastRollbackAtMs,
+      ...patch
+    } = req.body ?? {};
     // Invalid configuration is rejected before anything is written (#909).
     const validation = validateConfigInput(FEATURE_FLAG_UPDATE_SCHEMA, patch);
     if (!validation.ok) {
@@ -166,9 +172,36 @@ featureFlagRouter.patch(
         }
         const scope: RolloutScope = name.includes("settlement") || name.includes("purchase_atomic")
           ? "settlement"
-          : name.includes("payout") ? "payouts" : "global";
+          : name.includes("payout")
+            ? "payouts"
+            : name.includes("auth")
+              ? "auth"
+              : name.includes("indexer")
+                ? "indexer"
+                : name.includes("prompt")
+                  ? "marketplace"
+                  : "global";
+        const env =
+          rolloutEnvironment === "development" ||
+          rolloutEnvironment === "staging" ||
+          rolloutEnvironment === "production"
+            ? rolloutEnvironment
+            : "production";
+        const currentFlag = await featureFlagService.getFlag(name);
         const decision = evaluateRolloutGuard(
-          { flag: name, scope, environment: "production", rolloutPercentage: validation.value.rolloutPercentage },
+          {
+            flag: name,
+            scope,
+            environment: env,
+            rolloutPercentage: validation.value.rolloutPercentage,
+            previousRolloutPercentage:
+              typeof currentFlag?.rolloutPercentage === "number"
+                ? currentFlag.rolloutPercentage
+                : undefined,
+            stagingSoaked: stagingSoaked === true,
+            lastRollbackAtMs:
+              typeof lastRollbackAtMs === "number" ? lastRollbackAtMs : undefined,
+          },
           rolloutHealth,
         );
         if (!decision.allow) return res.status(409).json({ error: "Rollout blocked.", ...decision });

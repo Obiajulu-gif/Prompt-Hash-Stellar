@@ -132,3 +132,22 @@ export function requireIdempotency(
     })
     .catch(next);
 }
+
+/**
+ * Middleware factory for actor-scoped idempotency (#1357).
+ * Isolates concurrent duplicate submissions by authenticated actor identity so
+ * two distinct principals reusing the same Idempotency-Key never collide or
+ * observe each other's cached response.
+ */
+export function createIdempotencyMiddleware(options?: {
+  getActor?: (req: Request) => string | undefined;
+}) {
+  return function scopedIdempotencyMiddleware(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): void {
+    const actor = options?.getActor?.(req);
+    requireIdempotency(req, res, next, actor);
+  };
+}
