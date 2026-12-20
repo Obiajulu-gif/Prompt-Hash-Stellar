@@ -55,6 +55,7 @@ import { privilegedAnomalyRouter } from "./routes/privilegedAnomalyRoutes"; // #
 import { jobRouter } from "./routes/jobRoutes";
 import { allowListRouter } from "./routes/allowListRoutes";
 import { projectionReplayRouter } from "./routes/projectionReplayRoutes";
+import { migrationBackfillRouter } from "./routes/migrationBackfillRoutes"; // #1407
 import { ownershipDisputeAdminRouter } from "./routes/ownershipDisputeRoutes";
 import {
   GetOpenApiSchema,
@@ -124,6 +125,7 @@ app.use("/api/admin/dr", drRouter);
 app.use("/api/admin/policy-limits", policyLimitRouter);
 app.use("/api/admin/allow-list", allowListRouter); // #1025
 app.use("/api/admin/projections", projectionReplayRouter); // #1024
+app.use("/api/admin/migration-backfills", migrationBackfillRouter); // #1407
 app.use("/api/admin/ownership-disputes", ownershipDisputeAdminRouter); // #907
 app.use("/api/recovery", operationRecoveryRouter);
 app.use("/api/operation-history", operationHistoryRouter); // #1409
