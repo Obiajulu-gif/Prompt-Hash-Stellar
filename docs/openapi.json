@@ -4896,6 +4896,50 @@
               "check_failed"
             ],
             "description": "Present only when status is not up. Raw error text is never published."
+          },
+          "attempts": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Attempts used in the last probe round (#1411). 2+ means the check was retried."
+          },
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When this dependency was last probed (#1411)."
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "description": "First probe round at which the current status was observed (#1411). Per process; a lower bound after a restart."
+          },
+          "lastHealthyAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "Last probe round at which the dependency was up; null if never seen up by this process (#1411)."
+          },
+          "consecutiveFailures": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Probe rounds in a row (including this one) that were not up; 0 when up (#1411)."
+          },
+          "impact": {
+            "type": "string",
+            "maxLength": 280,
+            "description": "Fixed user-facing impact text from a static table, present only when status is not up (#1411). Never derived from error detail."
+          },
+          "affectedFeatures": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]+$"
+            },
+            "description": "Product areas this dependency backs (#1411).",
+            "example": [
+              "purchase",
+              "listing",
+              "unlock"
+            ]
           }
         }
       },

@@ -2,6 +2,7 @@ import express, { Request, Response } from "express";
 import connectDb from "../db/connectDb";
 import { requireAdminScope } from "../middleware/adminAuth";
 import { requireIdempotency } from "../middleware/idempotency";
+import { privilegedAnomalyGuard } from "../middleware/privilegedAnomalyGuard";
 import {
   getEntitlementState,
   revokeEntitlement,
@@ -41,6 +42,11 @@ entitlementRouter.get("/check", async (req: Request, res: Response) => {
 entitlementRouter.post(
   "/revoke",
   requireAdminScope("entitlements:write"),
+  // #1408: before requireIdempotency so a held 403 is never cached as the replay.
+  privilegedAnomalyGuard({
+    action: "entitlement_revoke",
+    target: (req) => req.body?.userAddress,
+  }),
   requireIdempotency,
   async (req: Request, res: Response) => {
     try {

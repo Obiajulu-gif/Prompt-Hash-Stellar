@@ -26,6 +26,7 @@ import {
   verifyAdminToken,
 } from "../services/adminToken";
 import { recordAuditEvent } from "../services/auditTrail";
+import { normalizeIp, privilegedActivityLedger } from "../services/privilegedActionAnomaly";
 
 export interface AdminRequest extends Request {
   admin?: AdminTokenPayload;
@@ -101,6 +102,16 @@ export function requireAdminScope(requiredScope: string) {
       next();
     } catch (err) {
       const code = err instanceof AdminTokenError ? err.code : "unknown_error";
+      // Feeds the `recent_auth_denials` anomaly signal (#1408). In-memory and
+      // bounded; never throws into the auth path.
+      try {
+        privilegedActivityLedger.recordAuthDenial(
+          normalizeIp(req.headers["x-forwarded-for"] as string | undefined) ??
+            normalizeIp(req.socket?.remoteAddress),
+        );
+      } catch {
+        /* anomaly bookkeeping must never affect authentication */
+      }
       void recordAuditEvent({
         action: "admin_auth_denied",
         result: "blocked",
