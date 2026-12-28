@@ -55,7 +55,7 @@
     "@sentry/node": "^10.63.0",
     "@stellar/stellar-sdk": "^17.5.0",
     "@typescript-eslint/parser": "^8.76.0",
-    "ai": "^6.0.168",
+    "ai": "^7.1.20",
     "dotenv": "^17.4.2",
     "express": "^5.3.0",
     "express-async-handler": "^1.2.0",
