@@ -17,10 +17,10 @@
   },
   "dependencies": {
     "@stellar/stellar-sdk": "^17.1.0",
-    "libsodium-wrappers": "^0.8.4"
+    "libsodium-wrappers": "^0.9.0"
   },
   "devDependencies": {
-    "@types/libsodium-wrappers": "^0.7.14",
+    "@types/libsodium-wrappers": "^0.8.2",
     "@types/uuid": "^10.0.0",
     "typescript": "^6.0.3",
     "vitest": "^2.0.0"
